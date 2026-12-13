@@ -1,132 +1,75 @@
-# 🚀 DevCollab — AI-Powered Real-Time Developer Collaboration SaaS
+# DevCollab
 
-> A unified workspace that combines real-time Kanban task tracking, team synchronization, and an integrated AI engineering copilot to keep software teams aligned and shipping faster.
+A collaboration app for small development teams: workspaces, projects, a live Kanban board, task comments and history, and an AI assistant that knows about the project you're looking at.
 
----
+**Stack:** Next.js 15 (App Router) · React 19 · TypeScript · Tailwind CSS 4 · MongoDB/Mongoose · Clerk · Socket.IO (optional Redis) · dnd-kit · Zod · Vitest
 
-## 🛑 The Problem
+## Features
 
-Modern software development teams lose significant speed, focus, and momentum due to **tool sprawl and communication gaps**:
+- Workspaces with owner, admin and member roles; switch between them
+- Invite links bound to a verified email address, with expiry and revocation
+- Projects with members, status, priority, dates and requirements
+- Kanban board with persistent ordering, assignees, due dates and comments
+- Changes appear live for everyone in the workspace
+- Dashboard with task counts, a seven-day velocity chart and recent activity
+- DevBot assistant (Groq, OpenAI, Anthropic or Gemini), using a shared key or your own
+- Optional Slack command: `/devcollab status`
 
-1. **Fragmented Workflows & Context Switching**: Developers are forced to constantly juggle between disconnected tools for task tracking, team communication, and code assistance. This causes lost context, scattered information, and out-of-sync project boards.
-2. **Stale Data & Delayed Task Updates**: Traditional project management platforms often lack real-time synchronization or require manual page refreshes. When teammates create, move, or edit tasks, others frequently see outdated board states, leading to duplicated effort and miscommunication.
-3. **Disjointed Technical Guidance**: When engineers hit roadblocks—whether debugging tricky code, reviewing architecture decisions, or designing data structures—they have to leave their project workflow to query generic external chatbots that have no awareness of their active development context.
+## Run it locally
 
-**DevCollab solves this** by unifying real-time drag-and-drop Kanban boards, instant live synchronization across clients, and an embedded developer AI assistant directly into a single, cohesive workspace.
-
----
-
-## 🎯 Who It’s For
-
-DevCollab is designed specifically for:
-
-- **Software Engineering Teams & Agile Squads**: Product teams that need a lightweight, real-time board to manage sprints, track backlogs, and organize releases without heavy enterprise complexity.
-- **Startups, Hackathons & Fast-Paced Collaborators**: Remote or co-located teams that require instant workspace creation, live multi-user card updates, and zero-friction collaboration.
-- **Pair Programmers & Open Source Contributors**: Developers building features together who need real-time awareness of what teammates are working on and the ability to assign, discuss, and track tasks live.
-- **Student & Junior Developers**: Learners who benefit from an integrated, on-demand AI copilot (DevBot) to explain complex errors, suggest optimizations, and guide technical decision-making directly within their project dashboard.
-
----
-
-## 💻 How to Run It
-
-Follow the steps below to set up and run DevCollab locally on your machine:
-
-### 1. Prerequisites
-
-Make sure you have the following installed on your system:
-- **Node.js** (v18.x or later) — [Download Node.js](https://nodejs.org/)
-- **npm** (comes with Node.js) or **yarn** / **pnpm**
-- **MongoDB** (A local MongoDB instance or a free [MongoDB Atlas](https://www.mongodb.com/atlas) cluster)
-- **Clerk Account** (Free tier at [clerk.com](https://clerk.com) for authentication)
-- **Redis** *(Optional)*: DevCollab features an in-memory fallback for Socket.IO when Redis is not running locally.
-
----
-
-### 2. Clone the Repository
-
-```bash
-git clone https://github.com/SAKTHISANJAY13/DevCollab.git
-cd DevCollab
-```
-
----
-
-### 3. Install Dependencies
+Requires Node 22.12+, a MongoDB database and a Clerk application.
 
 ```bash
 npm install
+cp .env.example .env.local   # fill in the values
+npm run dev                  # http://localhost:3000
 ```
 
----
+| Command | What it does |
+|---|---|
+| `npm test` | Tests, against a temporary in-memory MongoDB |
+| `npm run typecheck` | TypeScript |
+| `npm run lint` | ESLint |
+| `npm run build` / `npm start` | Production build and server |
 
-### 4. Configure Environment Variables
+The first test run downloads a MongoDB binary. Tests never read `.env.local`.
 
-Create a `.env.local` file in the root directory:
+## How it works
 
-```bash
-cp .env.example .env.local
+```
+app/api/**            route handlers: authorize, validate, call a service
+lib/server/auth       the only place that decides who may access what
+lib/server/services   business logic and database writes
+lib/server/realtime   Socket.IO server and the optional Redis broker
+lib/validation.ts     Zod schemas shared by client and server
+providers, components React UI
 ```
 
-Open `.env.local` and configure your credentials:
+**Authorization.** Every protected route starts with `requireWorkspace`, `requireProject` or `requireTask`. The workspace is derived from the resource in the database, never taken from the request, and non-members get a 404.
 
-```ini
-# Application URL
-NEXT_PUBLIC_APP_URL=http://localhost:3000
+**Real-time.** The browser connects with a Clerk session token. The server verifies it and chooses the socket's rooms from the database; clients can't ask to join one. Events carry the changed data, so clients patch their state and only refetch after a reconnect. With `REDIS_URL` set, events fan out across instances; if Redis is down, the app keeps working on one instance.
 
-# MongoDB Database URI
-MONGODB_URI=mongodb+srv://<username>:<password>@cluster.mongodb.net/devcollab?retryWrites=true&w=majority
+**AI.** Keys are encrypted with AES-256-GCM and never sent back to the browser. Project context is added only after a membership check. Requests are size-limited, time out, and are rate-limited per user.
 
-# Clerk Authentication (from https://dashboard.clerk.com)
-NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_...
-CLERK_SECRET_KEY=sk_test_...
+## Deploying
 
-# Clerk Auth Routes
-NEXT_PUBLIC_CLERK_SIGN_IN_URL=/sign-in
-NEXT_PUBLIC_CLERK_SIGN_UP_URL=/sign-up
-NEXT_PUBLIC_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL=/dashboard
-NEXT_PUBLIC_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL=/onboarding
+Use a host that runs a **long-lived Node server**, such as Render or Railway. Socket.IO needs a persistent process, so standard serverless hosting will not deliver live updates.
 
-# Real-Time & Caching (Optional for local dev)
-REDIS_URL=redis://localhost:6379
+1. **MongoDB Atlas:** create a database and user, and allow connections from your host.
+2. **Host:** create a web service from the repository.
+   - Build: `npm ci --include=dev && npm run build`
+   - Start: `npm start`
+   - Health check path: `/api/health`
+   - Node: 22.12 or newer
+3. **Environment variables:** everything under "Required" in `.env.example`, plus `GROQ_API_KEY` if you want a shared assistant. `NEXT_PUBLIC_*` values are baked in at build time, so set them before building and rebuild after changing one. Set `NEXT_PUBLIC_APP_URL` to the deployed URL.
+4. **Clerk:** a production instance needs a domain you control. Add the domain in Clerk, create the DNS records it lists and use the `pk_live_` / `sk_live_` keys. On a host-provided subdomain, development keys work for a demo and Clerk shows a development banner.
+5. **Slack (optional):** point the slash command to `https://<your-domain>/api/slack/events` and set the three `SLACK_*` variables.
 
-# AI Integration Keys (Groq or Gemini)
-GROQ_API_KEY=gsk_...
-GEMINI_API_KEY=...
-```
+After deploying, check: sign up, create a workspace, invite a second account in a private window, and confirm a card moved in one window moves in the other.
 
----
+## Limitations
 
-### 5. Start the Development Server
-
-```bash
-npm run dev
-```
-
-Once started, open your browser and navigate to:
-```
-http://localhost:3000
-```
-
----
-
-### 6. Available Scripts
-
-| Command | Description |
-| :--- | :--- |
-| `npm run dev` | Starts the Next.js development server at `http://localhost:3000` |
-| `npm run build` | Compiles the production build |
-| `npm run start` | Starts the production server after building |
-| `npm run lint` | Runs Next.js ESLint to verify code quality |
-| `npm run typecheck` | Validates TypeScript types across the entire project (`tsc --noEmit`) |
-
----
-
-## 🛠️ Tech Stack Overview
-
-- **Core**: Next.js 15 (App Router), React 19, TypeScript
-- **Styling & UI**: Tailwind CSS v4, Radix UI Primitives, Lucide Icons
-- **Board Mechanics**: `@dnd-kit/core`, `@dnd-kit/sortable`
-- **Real-Time Layer**: Socket.IO, Redis Pub/Sub Broker
-- **Database & ODM**: MongoDB, Mongoose
-- **Authentication**: Clerk Auth
-- **AI Copilot**: Groq (Llama 3.3) / Google Gemini
+- AI rate limits are held in memory, so they are per instance and reset on restart.
+- Invitations are shared as links; the app sends no email.
+- Dashboard days are calculated in UTC.
+- Slack shows one configured workspace to anyone in the connected Slack team.

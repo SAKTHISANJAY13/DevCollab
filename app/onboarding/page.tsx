@@ -1,14 +1,12 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
 import { UserButton, useUser } from "@clerk/nextjs";
 import { Loader2, Sparkles, Building2, Globe, FileText } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 export default function OnboardingPage() {
   const { user, isLoaded } = useUser();
-  const router = useRouter();
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
   const [description, setDescription] = useState("");
@@ -32,10 +30,7 @@ export default function OnboardingPage() {
     setError("");
 
     try {
-      // Create user sync check to ensure UserModel entry exists
-      await fetch("/api/users/me");
-
-      const response = await fetch("/api/workspace", {
+      const response = await fetch("/api/workspaces", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -48,12 +43,10 @@ export default function OnboardingPage() {
         throw new Error(data.error || "Failed to create workspace");
       }
 
-      router.push("/dashboard");
-      router.refresh();
-    } catch (err: any) {
-      console.error("Workspace creation failed:", err);
-      setError(err?.message || "Something went wrong. Please try again.");
-    } finally {
+      // A full load so the dashboard and live connection start in the new workspace.
+      window.location.assign("/dashboard");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong. Please try again.");
       setIsLoading(false);
     }
   };
@@ -107,12 +100,9 @@ export default function OnboardingPage() {
           <div className="space-y-1.5">
             <label htmlFor="slug" className="text-xs font-semibold text-muted-foreground flex items-center gap-1.5">
               <Globe className="h-3.5 w-3.5 text-primary/70" />
-              Workspace URL Slug
+              Workspace slug (unique)
             </label>
             <div className="flex rounded-lg border border-border bg-background/50 overflow-hidden focus-within:border-primary focus-within:ring-1 focus-within:ring-primary/20 transition-all">
-              <span className="bg-muted px-3 py-2 text-xs font-medium text-muted-foreground flex items-center select-none border-r border-border/50">
-                devcollab.com/
-              </span>
               <input
                 id="slug"
                 type="text"

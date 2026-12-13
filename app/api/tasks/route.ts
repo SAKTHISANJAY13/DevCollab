@@ -1,25 +1,20 @@
-import { NextResponse, type NextRequest } from "next/server";
+import { NextResponse } from "next/server";
+import { HttpError, route, parseBody } from "@/lib/server/http";
+import { assertWorkspaceMembers, requireProject } from "@/lib/server/auth/authz";
+import { createTask, listTasks } from "@/lib/server/services/task.service";
+import { createTaskSchema } from "@/lib/validation";
 
-import { taskController } from "@/lib/server/tasks/task.controller";
+export const GET = route(async (req: Request) => {
+  const projectId = new URL(req.url).searchParams.get("projectId");
+  if (!projectId) throw new HttpError(400, "projectId is required");
+  await requireProject(projectId);
+  return NextResponse.json({ tasks: await listTasks(projectId) });
+});
 
-export const runtime = "nodejs";
-
-export async function GET(req: NextRequest) {
-  try {
-    return await taskController.listByProject(req);
-  } catch (error) {
-    console.error("GET /api/tasks Error:", error);
-    // Fallback to avoid 500 if anything unhandled throws
-    return NextResponse.json({ tasks: [], error: "Fallback mode active" }, { status: 200 });
-  }
-}
-
-export async function POST(req: NextRequest) {
-  try {
-    return await taskController.create(req);
-  } catch (error) {
-    console.error("POST /api/tasks Error:", error);
-    return NextResponse.json({ error: "Failed to create task in fallback mode" }, { status: 400 });
-  }
-}
-
+export const POST = route(async (req: Request) => {
+  const input = await parseBody(req, createTaskSchema);
+  // The workspace is taken from the project, never from the request.
+  const { user, project, workspace } = await requireProject(input.projectId);
+  if (input.assigneeId) assertWorkspaceMembers(workspace, [input.assigneeId]);
+  return NextResponse.json({ task: await createTask(project, user, input) }, { status: 201 });
+});

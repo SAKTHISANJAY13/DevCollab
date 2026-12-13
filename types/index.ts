@@ -1,135 +1,101 @@
-export class ApiError extends Error {
-  constructor(
-    message: string,
-    public status: number,
-  ) {
-    super(message);
-    this.name = "ApiError";
-  }
-}
+/** Shapes returned by the API and carried by real-time events. */
+import type { AI_PROVIDERS, PRIORITIES, PROJECT_STATUSES, TASK_STATUSES } from "@/lib/validation";
 
-export type NavItem = {
-  title: string;
-  href: string;
-  icon: string;
-};
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+export type Priority = (typeof PRIORITIES)[number];
+export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
+export type WorkspaceRole = "owner" | "admin" | "member";
 
-export type StatMetric = {
-  label: string;
-  value: string;
-  change: string;
-};
+export type NavItem = { title: string; href: string; icon: string };
 
-export type User = {
-  id: string;
-  name: string;
+export type Person = { id: string; name: string; avatarUrl?: string };
+
+export type Member = Person & { email: string; role: WorkspaceRole; joinedAt?: string };
+
+export type Invitation = {
+  token: string;
   email: string;
-  avatarUrl?: string;
-  role: "owner" | "admin" | "member";
+  role: "admin" | "member";
+  invitedBy: string;
+  expiresAt: string;
+};
+
+export type WorkspaceSummary = { id: string; name: string; slug: string; description: string };
+
+export type WorkspaceData = {
+  workspace: WorkspaceSummary;
+  role: WorkspaceRole;
+  currentUserId: string;
+  members: Member[];
+  /** Only populated for owners and admins. */
+  invitations: Invitation[];
 };
 
 export type Project = {
   id: string;
+  workspaceId: string;
   name: string;
-  slug: string;
-  status: "active" | "archived";
-  updatedAt: string;
-};
-
-/** Dashboard home — lightweight project card data */
-export type DashboardProjectPreview = {
-  id: string;
-  name: string;
-  slug: string;
   description: string;
-  icon: string;
-  accent: string;
-  updatedLabel: string;
-  memberCount: number;
-  status: "active" | "paused";
-};
-
-export type PaginatedResponse<T> = {
-  data: T[];
-  page: number;
-  pageSize: number;
-  total: number;
-};
-
-/** Kanban board */
-export type KanbanColumnId = "todo" | "in-progress" | "in-review" | "done";
-
-export type KanbanPriority = "low" | "medium" | "high" | "urgent";
-
-export type KanbanAssignee = {
-  id: string;
-  name: string;
-  /** 1–2 letters for avatar fallback */
-  initials: string;
-  avatarUrl?: string;
-};
-
-export type KanbanTask = {
-  id: string;
-  title: string;
-  description?: string;
-  priority: KanbanPriority;
-  assignee: KanbanAssignee;
-  /** ISO date string */
+  requirements: string;
+  category: string;
+  status: ProjectStatus;
+  priority: Priority;
+  progress: number;
+  /** YYYY-MM-DD or "" */
+  startDate: string;
   dueDate: string;
-  status?: KanbanColumnId;
+  members: Person[];
+  createdBy: string;
+};
+
+export type Task = {
+  id: string;
+  workspaceId: string;
+  projectId: string;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  priority: Priority;
+  position: number;
+  dueDate: string;
+  assignee: Person | null;
+  commentCount: number;
+};
+
+export type TaskPosition = { id: string; status: TaskStatus; position: number };
+
+export type Comment = { id: string; content: string; createdAt: string; author: Person };
+
+export type Activity = {
+  id: string;
+  workspaceId: string;
   projectId?: string;
-  workspaceId?: string;
-};
-
-export const KANBAN_PRIORITIES = ["low", "medium", "high", "urgent"] as const;
-
-export interface MockMember {
-  id: string;
-  name: string;
-  initials: string;
-  role: string;
-  avatarColor?: string;
-}
-
-export interface MockProjectTask {
-  id: string;
-  title: string;
-  status: "todo" | "in-progress" | "in-review" | "done";
-  priority: "low" | "medium" | "high" | "urgent";
-  assignee: MockMember;
-  dueDate: string;
-}
-
-export interface MockActivity {
-  id: string;
-  user: {
-    name: string;
-    initials: string;
-    avatarUrl?: string;
-  };
+  projectName?: string;
+  taskId?: string;
+  actor: { name: string; avatarUrl?: string };
   action: string;
   target: string;
   timestamp: string;
-}
+};
 
-export interface MockProject {
-  id: string;
-  _id?: string;
-  workspaceId?: string;
-  name?: string;
-  slug?: string;
-  title: string;
-  description: string;
-  progress: number;
-  priority: "low" | "medium" | "high" | "urgent";
-  status: "planning" | "active" | "paused" | "completed" | "archived";
-  dueDate?: string;
-  startDate?: string;
-  category?: string;
-  requirements?: string;
-  members: MockMember[];
-  tasks?: MockProjectTask[];
-  activities?: MockActivity[];
-}
+export type Metrics = {
+  activeProjects: number;
+  totalTasks: number;
+  tasksCompleted: number;
+  pendingTasks: number;
+  overdueTasks: number;
+  totalMembers: number;
+  velocity: Array<{ name: string; completed: number; created: number }>;
+};
 
+export type DashboardData = { metrics: Metrics; projects: Project[]; activities: Activity[] };
+
+export type AiProvider = (typeof AI_PROVIDERS)[number];
+
+export type AiStatus = {
+  savedProviders: AiProvider[];
+  platformAvailable: boolean;
+  /** Whose key the next request will use. */
+  source: "personal" | "platform" | null;
+  provider: AiProvider | null;
+};

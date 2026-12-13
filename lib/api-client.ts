@@ -1,30 +1,33 @@
-import { ApiError } from "@/types";
+type RequestOptions = Omit<RequestInit, "body"> & { body?: unknown };
 
-type RequestOptions = Omit<RequestInit, "body"> & {
-  body?: unknown;
-};
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
 
-export async function apiClient<T>(
-  path: string,
-  { body, headers, ...options }: RequestOptions = {},
-): Promise<T> {
-  const response = await fetch(path, {
-    ...options,
-    headers: {
-      "Content-Type": "application/json",
-      ...headers,
-    },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
-
+/** JSON request that throws an `ApiError` carrying the server's `error` message. */
+export async function api<T>(path: string, { body, headers, ...options }: RequestOptions = {}): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      cache: "no-store",
+      ...options,
+      headers: { "Content-Type": "application/json", ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError("Can't reach the server. Check your connection.", 0);
+  }
   if (!response.ok) {
-    const payload = (await response.json().catch(() => null)) as { message?: string } | null;
-    throw new ApiError(payload?.message ?? response.statusText, response.status);
+    const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new ApiError(payload?.error ?? "Request failed. Please try again.", response.status);
   }
-
-  if (response.status === 204) {
-    return undefined as T;
-  }
-
   return response.json() as Promise<T>;
 }
+
+export const errorMessage = (err: unknown) => (err instanceof Error ? err.message : "Something went wrong");

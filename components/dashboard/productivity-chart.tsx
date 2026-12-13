@@ -79,6 +79,7 @@ export function ProductivityChart({ data, className }: ProductivityChartProps) {
               dy={10}
             />
             <YAxis
+              allowDecimals={false}
               stroke="#8b8b93"
               fontSize={10}
               tickLine={false}

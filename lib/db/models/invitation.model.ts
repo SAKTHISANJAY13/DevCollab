@@ -1,4 +1,4 @@
-import { Schema, model, models, type InferSchemaType } from "mongoose";
+import { Schema, model, models, type InferSchemaType, type Model } from "mongoose";
 
 export const INVITATION_STATUSES = ["pending", "accepted", "expired"] as const;
 export type InvitationStatus = (typeof INVITATION_STATUSES)[number];
@@ -20,4 +20,6 @@ InvitationSchema.index({ workspaceId: 1, email: 1, status: 1 });
 
 export type InvitationDoc = InferSchemaType<typeof InvitationSchema>;
 
-export const InvitationModel = models.Invitation ?? model("Invitation", InvitationSchema);
+export const InvitationModel = models.Invitation
+  ? (models.Invitation as Model<InvitationDoc>)
+  : model<InvitationDoc>("Invitation", InvitationSchema);

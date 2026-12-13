@@ -1,126 +1,28 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
-import { CreateProjectModal } from "@/components/projects/create-project-modal";
-import { projectService } from "@/services/project.service";
+import { createContext, useCallback, useContext, useState } from "react";
+import { useRouter } from "next/navigation";
 
-type OpenModalOptions = {
-  onCreated?: (project: any) => void;
-};
+import { ProjectFormModal } from "@/components/projects/project-form-modal";
 
-type ProjectModalContextType = {
-  isOpen: boolean;
-  openCreateModal: (options?: OpenModalOptions) => void;
-  closeCreateModal: () => void;
-};
+const ProjectModalContext = createContext<{ openCreateModal: () => void } | null>(null);
 
-const ProjectModalContext = createContext<ProjectModalContextType>({
-  isOpen: false,
-  openCreateModal: () => {},
-  closeCreateModal: () => {},
-});
+export function useProjectModal() {
+  const context = useContext(ProjectModalContext);
+  if (!context) throw new Error("useProjectModal must be used inside ProjectModalProvider");
+  return context;
+}
 
-export const useProjectModal = () => useContext(ProjectModalContext);
-
-export function ProjectModalProvider({
-  children,
-  workspaceId,
-}: {
-  children: React.ReactNode;
-  workspaceId?: string;
-}) {
-  const [isOpen, setIsOpen] = useState(false);
-  const [members, setMembers] = useState<any[]>([]);
-  const [onCreatedCallback, setOnCreatedCallback] = useState<((project: any) => void) | null>(null);
-
-  const fetchMembers = useCallback(async () => {
-    try {
-      const res = await fetch("/api/workspace");
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data.workspace?.members) {
-        const list = (data.workspace.members || [])
-          .map((m: any) => {
-            const u = m.userId;
-            if (!u) return null;
-            return {
-              id: u._id || u.id,
-              name: u.name || "Member",
-              initials: u.name
-                ? u.name
-                    .split(" ")
-                    .map((n: string) => n[0])
-                    .join("")
-                    .toUpperCase()
-                    .slice(0, 2)
-                : "M",
-              role: m.role || "Developer",
-              email: u.email,
-            };
-          })
-          .filter(Boolean);
-        setMembers(list);
-      }
-    } catch (err) {
-      console.error("[ProjectModalProvider] Failed to fetch workspace members:", err);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchMembers();
-  }, [fetchMembers]);
-
-  const openCreateModal = useCallback(
-    (options?: OpenModalOptions) => {
-      if (options?.onCreated) {
-        setOnCreatedCallback(() => options.onCreated);
-      } else {
-        setOnCreatedCallback(null);
-      }
-      setIsOpen(true);
-      fetchMembers();
-    },
-    [fetchMembers]
-  );
-
-  const closeCreateModal = useCallback(() => {
-    setIsOpen(false);
-    setOnCreatedCallback(null);
-  }, []);
-
-  const handleCreateProject = async (newProjectInput: any) => {
-    try {
-      const created = await projectService.create(newProjectInput);
-      
-      // Dispatch browser event for immediate UI updates
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(
-          new CustomEvent("devcollab:projectCreated", {
-            detail: created,
-          })
-        );
-      }
-
-      if (onCreatedCallback) {
-        onCreatedCallback(created);
-      }
-
-      return created;
-    } catch (err) {
-      console.error("[ProjectModalProvider] Project creation failed:", err);
-      throw err;
-    }
-  };
+/** Lets the sidebar, dashboard and projects page open the same "New project" form. */
+export function ProjectModalProvider({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const openCreateModal = useCallback(() => setOpen(true), []);
 
   return (
-    <ProjectModalContext.Provider value={{ isOpen, openCreateModal, closeCreateModal }}>
+    <ProjectModalContext.Provider value={{ openCreateModal }}>
       {children}
-      <CreateProjectModal
-        isOpen={isOpen}
-        onClose={closeCreateModal}
-        onCreateProject={handleCreateProject}
-        members={members}
-      />
+      {open ? <ProjectFormModal onClose={() => setOpen(false)} onSaved={(p) => router.push(`/dashboard/projects/${p.id}`)} /> : null}
     </ProjectModalContext.Provider>
   );
 }

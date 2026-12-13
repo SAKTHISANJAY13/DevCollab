@@ -7,14 +7,13 @@ import { Building2, Loader2, Sparkles, CheckCircle2, LogIn, ShieldAlert, UserPlu
 import { Button } from "@/components/ui/button";
 
 export default function InviteAcceptancePage() {
-  const params = useParams();
-  const token = params?.token as string;
+  const token = useParams<{ token: string }>()?.token ?? "";
   const router = useRouter();
 
   const { isLoaded: isAuthLoaded, isSignedIn } = useAuth();
   const { user, isLoaded: isUserLoaded } = useUser();
 
-  const [invitationInfo, setInvitationInfo] = useState<any>(null);
+  const [invitationInfo, setInvitationInfo] = useState<{ workspaceName: string; email: string; role: string } | null>(null);
   const [isLoadingInfo, setIsLoadingInfo] = useState(true);
   const [infoError, setInfoError] = useState("");
 
@@ -34,9 +33,8 @@ export default function InviteAcceptancePage() {
           throw new Error(data.error || "Failed to fetch invitation details.");
         }
         setInvitationInfo(data.invitation);
-      } catch (err: any) {
-        console.error("Fetch invite error:", err);
-        setInfoError(err.message || "Invalid or expired invitation link.");
+      } catch (err) {
+        setInfoError(err instanceof Error ? err.message : "Invalid or expired invitation link.");
       } finally {
         setIsLoadingInfo(false);
       }
@@ -61,20 +59,17 @@ export default function InviteAcceptancePage() {
         throw new Error(data.error || "Failed to join workspace.");
       }
       setAcceptSuccess(true);
-      setTimeout(() => {
-        router.push("/dashboard");
-        router.refresh();
-      }, 1500);
-    } catch (err: any) {
-      console.error("Accept invite error:", err);
-      setAcceptError(err.message || "Something went wrong while accepting the invitation.");
+      setTimeout(() => window.location.assign("/dashboard"), 1000);
+    } catch (err) {
+      setAcceptError(err instanceof Error ? err.message : "Something went wrong while accepting the invitation.");
       setIsAccepting(false);
     }
   };
 
-  const currentPath = typeof window !== "undefined" ? window.location.pathname : "";
-  const signInUrl = `/sign-in?fallbackRedirectUrl=${encodeURIComponent(currentPath)}`;
-  const signUpUrl = `/sign-up?fallbackRedirectUrl=${encodeURIComponent(currentPath)}`;
+  // Clerk returns the user to `redirect_url` once they've signed in or up.
+  const returnTo = encodeURIComponent(`/invite/${token}`);
+  const signInUrl = `/sign-in?redirect_url=${returnTo}`;
+  const signUpUrl = `/sign-up?redirect_url=${returnTo}`;
 
   const isLoaded = isAuthLoaded && isUserLoaded && !isLoadingInfo;
 
@@ -128,6 +123,7 @@ export default function InviteAcceptancePage() {
               </h2>
               <p className="text-sm text-muted-foreground leading-relaxed">
                 You have been invited to join <span className="text-foreground font-bold">{invitationInfo?.workspaceName || "a workspace"}</span> as an <span className="font-semibold text-primary">{invitationInfo?.role}</span>.
+                <span className="mt-1 block">This link is for <span className="text-foreground">{invitationInfo?.email}</span>.</span>
               </p>
             </div>
 

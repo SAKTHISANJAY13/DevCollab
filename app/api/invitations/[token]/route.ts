@@ -1,93 +1,42 @@
-import { NextResponse } from 'next/server';
-import { invitationService } from '@/lib/server/services/invitation.service';
-import { auth } from '@clerk/nextjs/server';
-import { getCurrentMongoUser } from '@/lib/server/auth/getCurrentMongoUser';
-import { connectMongoose } from '@/lib/db/mongoose';
-import { InvitationModel, WorkspaceModel } from '@/lib/db/models';
-import { realtimeBroker } from '@/lib/server/realtime-broker';
+import { NextResponse } from "next/server";
+import { cookies } from "next/headers";
+import { currentUser } from "@clerk/nextjs/server";
+import { route, HttpError } from "@/lib/server/http";
+import { assertRole, MANAGERS, requireUser, requireWorkspace, WORKSPACE_COOKIE, workspaceCookieOptions } from "@/lib/server/auth/authz";
+import { connectDb } from "@/lib/db/mongoose";
+import { InvitationModel } from "@/lib/db/models";
+import { publish } from "@/lib/server/realtime/broker";
+import { acceptInvitation, previewInvitation } from "@/lib/server/services/invitation.service";
 
-/**
- * GET /api/invitations/[token]
- * Validate token and return basic invitation info.
- */
-export async function GET(request: Request, context: { params: Promise<{ token: string }> }) {
-  const { token } = await context.params;
-  try {
-    const invitation = await invitationService.validateToken(token);
-    const workspace = (invitation as any).workspaceId as any;
-    return NextResponse.json({
-      success: true,
-      invitation: {
-        email: invitation.email,
-        role: invitation.role,
-        workspaceId: invitation.workspaceId,
-        workspaceName: workspace?.name,
-      },
-    });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || 'Invalid invitation' }, { status: 400 });
-  }
-}
+type Context = { params: Promise<{ token: string }> };
 
-/**
- * POST /api/invitations/[token]
- * Accept invitation for the currently logged‑in user.
- */
-export async function POST(request: Request, context: { params: Promise<{ token: string }> }) {
-  const { token } = await context.params;
-  const { userId } = await auth();
-  if (!userId) {
-    return NextResponse.json({ error: 'Unauthenticated' }, { status: 401 });
-  }
-  try {
-    const result = await invitationService.acceptInvitation(token, userId);
-    return NextResponse.json({ success: true, workspaceId: result.workspaceId, userId: result.userId });
-  } catch (err: any) {
-    console.error('Accept invitation error:', err);
-    return NextResponse.json({ error: err.message || 'Failed to accept invitation' }, { status: 400 });
-  }
-}
+/** Public: shows who the link is for before signing in. */
+export const GET = route(async (_req: Request, { params }: Context) => {
+  await connectDb();
+  return NextResponse.json({ invitation: await previewInvitation((await params).token) });
+});
 
-/**
- * DELETE /api/invitations/[token]
- * Revoke invitation (workspace owners and admins only).
- */
-export async function DELETE(request: Request, context: { params: Promise<{ token: string }> }) {
-  const { token } = await context.params;
-  const user = await getCurrentMongoUser();
-  if (!user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+export const POST = route(async (_req: Request, { params }: Context) => {
+  const user = await requireUser();
+  const clerkUser = await currentUser();
+  const verifiedEmails = (clerkUser?.emailAddresses ?? [])
+    .filter((e) => e.verification?.status === "verified")
+    .map((e) => e.emailAddress);
 
-  try {
-    const conn = await connectMongoose();
-    if (!conn) throw new Error('Database connection failed');
+  const { workspaceId } = await acceptInvitation((await params).token, user, verifiedEmails);
+  (await cookies()).set(WORKSPACE_COOKIE, workspaceId, workspaceCookieOptions);
+  return NextResponse.json({ workspaceId });
+});
 
-    const invitation = await InvitationModel.findOne({ token });
-    if (!invitation) {
-      return NextResponse.json({ error: 'Invitation not found' }, { status: 404 });
-    }
-
-    const workspace = await WorkspaceModel.findById(invitation.workspaceId);
-    if (!workspace) {
-      return NextResponse.json({ error: 'Workspace not found' }, { status: 404 });
-    }
-
-    const isAuthorized = workspace.members.some(
-      (m: any) => m.userId.toString() === user._id.toString() && (m.role === 'owner' || m.role === 'admin')
-    );
-    if (!isAuthorized) {
-      return NextResponse.json({ error: 'Only workspace owners or admins can revoke invitation links' }, { status: 403 });
-    }
-
-    await InvitationModel.deleteOne({ token });
-
-    // Emit Socket.IO realtime event
-    await realtimeBroker.publish("global", "invitationsUpdated", { workspaceId: invitation.workspaceId.toString() });
-
-    return NextResponse.json({ success: true, message: 'Invitation revoked successfully' });
-  } catch (err: any) {
-    console.error('Revoke invitation error:', err);
-    return NextResponse.json({ error: err.message || 'Failed to revoke invitation' }, { status: 500 });
-  }
-}
+/** Revoke. */
+export const DELETE = route(async (_req: Request, { params }: Context) => {
+  await requireUser();
+  const invitation = await InvitationModel.findOne({ token: (await params).token });
+  if (!invitation) throw new HttpError(404, "Invitation not found");
+  const workspaceId = String(invitation.workspaceId);
+  const { role } = await requireWorkspace(workspaceId, MANAGERS);
+  if (invitation.role === "admin") assertRole(role, ["owner"], "Only the owner can revoke an admin invitation");
+  await invitation.deleteOne();
+  await publish(workspaceId, "team.changed", {});
+  return NextResponse.json({ ok: true });
+});

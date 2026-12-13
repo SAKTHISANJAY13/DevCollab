@@ -1,22 +1,27 @@
 import { NextResponse } from "next/server";
-import { connectMongoose } from "@/lib/db/mongoose";
-import { WorkspaceModel } from "@/lib/db/models/workspace.model";
-import { getCurrentMongoUser } from "@/lib/server/auth/getCurrentMongoUser";
+import { cookies } from "next/headers";
+import { route, parseBody } from "@/lib/server/http";
+import { findActiveWorkspace, requireUser, WORKSPACE_COOKIE, workspaceCookieOptions } from "@/lib/server/auth/authz";
+import { WorkspaceModel } from "@/lib/db/models";
+import { createWorkspace, toWorkspaceSummary } from "@/lib/server/services/workspace.service";
+import { createWorkspaceSchema } from "@/lib/validation";
 
-export const runtime = "nodejs";
+export const GET = route(async () => {
+  const user = await requireUser();
+  const [workspaces, active] = await Promise.all([
+    WorkspaceModel.find({ "members.userId": String(user._id) }).sort({ createdAt: 1 }),
+    findActiveWorkspace(user._id),
+  ]);
+  return NextResponse.json({
+    workspaces: workspaces.map(toWorkspaceSummary),
+    activeWorkspaceId: active ? String(active._id) : null,
+  });
+});
 
-export async function GET() {
-  try {
-    const user = await getCurrentMongoUser();
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    await connectMongoose();
-    const workspaces = await WorkspaceModel.find({ "members.userId": user._id }).lean();
-    return NextResponse.json({ workspaces }, { status: 200 });
-  } catch (err) {
-    console.error("GET /api/workspaces error:", err);
-    return NextResponse.json({ error: String(err) }, { status: 500 });
-  }
-}
+export const POST = route(async (req: Request) => {
+  const user = await requireUser();
+  const input = await parseBody(req, createWorkspaceSchema);
+  const workspace = await createWorkspace(user._id, input);
+  (await cookies()).set(WORKSPACE_COOKIE, workspace.id, workspaceCookieOptions);
+  return NextResponse.json({ workspace }, { status: 201 });
+});

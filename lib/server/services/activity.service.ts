@@ -1,51 +1,43 @@
-import mongoose from "mongoose";
-import { connectMongoose } from "@/lib/db/mongoose";
-import { ActivityModel } from "@/lib/db/models";
-import { realtimeBroker } from "@/lib/server/realtime-broker";
+import { ActivityModel, ProjectModel } from "@/lib/db/models";
+import { publish } from "@/lib/server/realtime/broker";
+import { toActivity } from "@/lib/server/serializers";
 
-export const activityService = {
-  async create(input: {
-    workspaceId: string;
-    projectId?: string;
-    taskId?: string;
-    user: { name: string; initials: string; avatarUrl?: string };
-    action: string;
-    target: string;
-  }) {
-    const conn = await connectMongoose();
-    if (!conn) throw new Error("Database connection failed");
+type Actor = { name: string; avatarUrl?: string | null };
 
-    try {
-      const doc = await ActivityModel.create({
-        workspaceId: new mongoose.Types.ObjectId(input.workspaceId),
-        projectId: input.projectId ? new mongoose.Types.ObjectId(input.projectId) : undefined,
-        taskId: input.taskId ? new mongoose.Types.ObjectId(input.taskId) : undefined,
-        user: input.user,
-        action: input.action,
-        target: input.target,
-      });
-      
-      const leanDoc = doc.toObject();
-      await realtimeBroker.publish("global", "activityCreated", leanDoc);
-      return leanDoc;
-    } catch (err) {
-      console.error("Failed to create activity in MongoDB:", err);
-      throw err;
-    }
-  },
+function initials(name: string) {
+  return name.split(/\s+/).map((part) => part[0]).join("").toUpperCase().slice(0, 2) || "U";
+}
 
-  async list(workspaceId: string) {
-    const conn = await connectMongoose();
-    if (!conn) throw new Error("Database connection failed");
-    try {
-      return await ActivityModel.find({ workspaceId: new mongoose.Types.ObjectId(workspaceId) })
-        .sort({ timestamp: -1 })
-        .limit(20)
-        .lean();
-    } catch (err) {
-      console.error("Failed to list activities from MongoDB:", err);
-      return [];
-    }
+/** Records who did what. A logging failure never fails the change that already happened. */
+export async function logActivity(input: {
+  workspaceId: unknown;
+  projectId?: unknown;
+  projectName?: string;
+  taskId?: unknown;
+  actor: Actor;
+  action: string;
+  target: string;
+}) {
+  try {
+    const doc = await ActivityModel.create({
+      workspaceId: String(input.workspaceId),
+      projectId: input.projectId ? String(input.projectId) : undefined,
+      taskId: input.taskId ? String(input.taskId) : undefined,
+      // The actor always comes from the authenticated user, never from the request body.
+      user: { name: input.actor.name, initials: initials(input.actor.name), avatarUrl: input.actor.avatarUrl ?? undefined },
+      action: input.action,
+      target: input.target,
+    });
+    await publish(String(input.workspaceId), "activity.created", { activity: toActivity(doc, input.projectName) });
+  } catch (err) {
+    console.error("Failed to record activity:", err);
   }
-};
+}
 
+export async function listActivities(filter: { workspaceId?: unknown; projectId?: unknown; taskId?: unknown }, limit = 20) {
+  const docs = await ActivityModel.find(filter as Record<string, string>).sort({ timestamp: -1 }).limit(limit).lean();
+  const projectIds = [...new Set(docs.filter((d) => d.projectId).map((d) => String(d.projectId)))];
+  const projects = await ProjectModel.find({ _id: { $in: projectIds } }).select("name").lean();
+  const names = new Map(projects.map((p) => [String(p._id), p.name]));
+  return docs.map((d) => toActivity(d, names.get(String(d.projectId))));
+}

@@ -1,68 +1,30 @@
-import { NextResponse, type NextRequest } from "next/server";
-import mongoose from "mongoose";
-import { connectMongoose } from "@/lib/db/mongoose";
-import { TaskModel, ActivityModel } from "@/lib/db/models";
-import { taskController } from "@/lib/server/tasks/task.controller";
-import { getCurrentMongoUser } from "@/lib/server/auth/getCurrentMongoUser";
+import { NextResponse } from "next/server";
+import { route, parseBody } from "@/lib/server/http";
+import { assertWorkspaceMembers, requireTask } from "@/lib/server/auth/authz";
+import { deleteTask, getTaskWithComments, updateTask } from "@/lib/server/services/task.service";
+import { listActivities } from "@/lib/server/services/activity.service";
+import { updateTaskSchema } from "@/lib/validation";
 
-export const runtime = "nodejs";
+type Context = { params: Promise<{ taskId: string }> };
 
-export async function GET(
-  request: NextRequest,
-  { params }: { params: Promise<{ taskId: string }> }
-) {
-  try {
-    const user = await getCurrentMongoUser();
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+export const GET = route(async (_req: Request, { params }: Context) => {
+  const { taskId } = await params;
+  await requireTask(taskId);
+  const [details, activities] = await Promise.all([getTaskWithComments(taskId), listActivities({ taskId })]);
+  return NextResponse.json({ ...details, activities });
+});
 
-    const { taskId } = await params;
+export const PATCH = route(async (req: Request, { params }: Context) => {
+  const { taskId } = await params;
+  const { user, workspace } = await requireTask(taskId);
+  const input = await parseBody(req, updateTaskSchema);
+  if (input.assigneeId) assertWorkspaceMembers(workspace, [input.assigneeId]);
+  return NextResponse.json({ task: await updateTask(taskId, user, input) });
+});
 
-    const conn = await connectMongoose();
-    if (!conn) {
-      return NextResponse.json({ error: "Database connection failed" }, { status: 500 });
-    }
-
-    const task = await TaskModel.findById(new mongoose.Types.ObjectId(taskId))
-      .populate("assigneeId")
-      .populate("comments.userId")
-      .lean();
-
-    if (!task) {
-      return NextResponse.json({ error: "Task not found" }, { status: 404 });
-    }
-
-    const activities = await ActivityModel.find({ taskId: task._id })
-      .sort({ timestamp: -1 })
-      .lean();
-
-    return NextResponse.json({ task, activities }, { status: 200 });
-  } catch (error) {
-    console.error("GET /api/tasks/[taskId] Error:", error);
-    return NextResponse.json({ error: String(error) }, { status: 500 });
-  }
-}
-
-export async function PATCH(request: NextRequest, { params }: { params: Promise<{ taskId: string }> }) {
-  try {
-    const { taskId } = await params;
-    return await taskController.update(taskId, request);
-  } catch (error) {
-    console.error("PATCH /api/tasks/[taskId] Error:", error);
-    return NextResponse.json({ error: "Failed to update task" }, { status: 400 });
-  }
-}
-
-export async function DELETE(
-  request: NextRequest,
-  { params }: { params: Promise<{ taskId: string }> }
-) {
-  try {
-    const { taskId } = await params;
-    return await taskController.remove(taskId);
-  } catch (error) {
-    console.error("DELETE /api/tasks/[taskId] Error:", error);
-    return NextResponse.json({ error: "Failed to delete task" }, { status: 400 });
-  }
-}
+export const DELETE = route(async (_req: Request, { params }: Context) => {
+  const { taskId } = await params;
+  const { user, task } = await requireTask(taskId);
+  await deleteTask(task, user);
+  return NextResponse.json({ ok: true });
+});

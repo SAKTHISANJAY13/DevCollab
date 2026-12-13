@@ -5,67 +5,42 @@ import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable"
 import { Plus } from "lucide-react";
 
 import { KanbanTaskCard } from "@/components/kanban/kanban-task-card";
+import { STATUS_LABELS } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { KANBAN_COLUMN_LABELS } from "@/lib/kanban/seed";
-import type { KanbanColumnId, KanbanTask } from "@/types";
+import type { Task, TaskStatus } from "@/types";
 
 type KanbanColumnProps = {
-  columnId: KanbanColumnId;
-  taskIds: string[];
-  tasks: Record<string, KanbanTask>;
-  onTaskClick?: (taskId: string) => void;
-  onAddTaskClick?: (status: string) => void;
+  status: TaskStatus;
+  tasks: Task[];
+  onOpenTask: (taskId: string) => void;
+  onAddTask: (status: TaskStatus) => void;
 };
 
-export function KanbanColumn({ columnId, taskIds, tasks, onTaskClick, onAddTaskClick }: KanbanColumnProps) {
-  const { setNodeRef, isOver } = useDroppable({ id: columnId });
+export function KanbanColumn({ status, tasks, onOpenTask, onAddTask }: KanbanColumnProps) {
+  const { setNodeRef, isOver } = useDroppable({ id: status });
 
   return (
-    <div className="flex min-h-0 flex-col rounded-xl border border-border/60 bg-secondary/20 backdrop-blur-sm">
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 py-2.5">
-        <div className="flex items-center gap-2 min-w-0">
-          <h2 className="truncate text-sm font-semibold tracking-tight text-foreground">
-            {KANBAN_COLUMN_LABELS[columnId]}
-          </h2>
-          <span className="shrink-0 rounded-md bg-muted/80 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
-            {taskIds.length}
-          </span>
-        </div>
-        {onAddTaskClick && (
-          <button
-            type="button"
-            onClick={() => onAddTaskClick(columnId)}
-            className="flex h-6 w-6 items-center justify-center rounded-md border border-border/40 hover:border-indigo-500/40 hover:bg-indigo-500/5 text-muted-foreground hover:text-indigo-400 transition-all cursor-pointer"
-            title="Add task to column"
-          >
-            <Plus className="h-3.5 w-3.5" />
-          </button>
-        )}
-      </div>
-      <SortableContext items={taskIds} strategy={verticalListSortingStrategy}>
-        <div
-          ref={setNodeRef}
-          className={cn(
-            "flex min-h-[min(12rem,40vh)] flex-1 flex-col gap-2 overflow-y-auto p-3 transition-colors",
-            isOver && "bg-primary/5 ring-1 ring-inset ring-primary/20",
-          )}
+    <section aria-label={STATUS_LABELS[status]} className="flex w-[78vw] shrink-0 snap-start flex-col rounded-xl border border-border/70 bg-secondary/20 sm:w-72 xl:w-auto">
+      <header className="flex items-center gap-2 border-b border-border/60 px-3 py-2.5">
+        <h2 className="text-sm font-semibold">{STATUS_LABELS[status]}</h2>
+        <span className="rounded-md bg-muted px-1.5 text-[11px] tabular-nums text-muted-foreground">{tasks.length}</span>
+        <button
+          type="button"
+          onClick={() => onAddTask(status)}
+          aria-label={`Add task to ${STATUS_LABELS[status]}`}
+          className="ml-auto rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
         >
-          {taskIds.length === 0 ? (
-            <p className="py-6 text-center text-xs text-muted-foreground">Drop tasks here</p>
-          ) : null}
-          {taskIds.map((id) => {
-            const task = tasks[id];
-            if (!task) return null;
-            return (
-              <KanbanTaskCard
-                key={id}
-                task={task}
-                onClick={() => onTaskClick && onTaskClick(id)}
-              />
-            );
-          })}
+          <Plus className="h-4 w-4" aria-hidden />
+        </button>
+      </header>
+      <SortableContext items={tasks.map((t) => t.id)} strategy={verticalListSortingStrategy}>
+        <div ref={setNodeRef} className={cn("flex min-h-48 flex-1 flex-col gap-2 p-2.5 transition-colors", isOver && "bg-primary/5")}>
+          {tasks.map((task) => (
+            <KanbanTaskCard key={task.id} task={task} onOpen={() => onOpenTask(task.id)} />
+          ))}
+          {tasks.length === 0 ? <p className="py-6 text-center text-xs text-muted-foreground">Drop tasks here</p> : null}
         </div>
       </SortableContext>
-    </div>
+    </section>
   );
 }

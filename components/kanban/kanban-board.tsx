@@ -1,580 +1,172 @@
 "use client";
 
-import { useEffect, useState, useRef, useCallback } from "react";
+import { useState } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   closestCorners,
   DndContext,
   DragOverlay,
   KeyboardSensor,
-  PointerSensor,
+  TouchSensor,
+  MouseSensor,
   useSensor,
   useSensors,
-  defaultDropAnimationSideEffects,
   type DragEndEvent,
-  type DragStartEvent,
-  type DropAnimation,
 } from "@dnd-kit/core";
-import {
-  arrayMove,
-  sortableKeyboardCoordinates,
-} from "@dnd-kit/sortable";
-import { FolderKanban, Loader2, Plus } from "lucide-react";
+import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
+import { FolderKanban, Plus } from "lucide-react";
 
-import { KanbanColumn } from "@/components/kanban/kanban-column";
-import { KanbanTaskCard } from "@/components/kanban/kanban-task-card";
+import { EmptyState, ErrorState, LoadingGrid } from "@/components/feedback/states";
+import { useToast } from "@/components/feedback/toast";
 import { CreateTaskModal } from "@/components/kanban/create-task-modal";
+import { KanbanColumn } from "@/components/kanban/kanban-column";
+import { TaskCardFace } from "@/components/kanban/kanban-task-card";
 import { TaskDetailsModal } from "@/components/kanban/task-details-modal";
-import { KANBAN_COLUMN_IDS } from "@/lib/kanban/seed";
-import type { KanbanColumnId, KanbanTask } from "@/types";
-import { useSocket } from "@/hooks/use-socket";
-import { apiClient } from "@/lib/api-client";
-import Link from "next/link";
+import { Button, buttonClassName } from "@/components/ui/button";
+import { fieldClass } from "@/components/ui/field";
+import { upsert, useApi } from "@/hooks/use-api";
+import { api, errorMessage } from "@/lib/api-client";
+import { applyPositions, columnTasks, resolveDrop } from "@/lib/board";
+import { cn } from "@/lib/utils";
+import { TASK_STATUSES } from "@/lib/validation";
+import { useRealtime } from "@/providers/realtime-provider";
+import { useWorkspace } from "@/providers/workspace-provider";
+import type { Project, Task, TaskStatus } from "@/types";
 
-function isColumnId(value: string): value is KanbanColumnId {
-  return KANBAN_COLUMN_IDS.includes(value as KanbanColumnId);
-}
+/** The board for one project, or a project picker when `projectId` isn't fixed by the page. */
+export function KanbanBoard({ projectId: fixedProjectId }: { projectId?: string }) {
+  const router = useRouter();
+  const params = useSearchParams();
+  const toast = useToast();
+  const members = useWorkspace().data?.members ?? [];
 
-function findColumnForTask(
-  taskId: string,
-  columns: Record<KanbanColumnId, string[]>,
-): KanbanColumnId | undefined {
-  for (const col of KANBAN_COLUMN_IDS) {
-    if (columns[col].includes(taskId)) return col;
-  }
-  return undefined;
-}
+  const projects = useApi<{ projects: Project[] }>(fixedProjectId ? null : "/api/projects");
+  const requested = params?.get("project");
+  const projectId = fixedProjectId ?? (projects.data?.projects.find((p) => p.id === requested) ?? projects.data?.projects[0])?.id;
 
-function resolveOverColumn(
-  overId: string,
-  columns: Record<KanbanColumnId, string[]>,
-): KanbanColumnId | undefined {
-  if (isColumnId(overId)) return overId;
-  return findColumnForTask(overId, columns);
-}
+  const tasks = useApi<{ tasks: Task[] }>(projectId ? `/api/tasks?projectId=${projectId}` : null);
+  const [creating, setCreating] = useState<TaskStatus | null>(null);
+  const [openTaskId, setOpenTaskId] = useState<string | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
 
-const dropAnimation: DropAnimation = {
-  sideEffects: defaultDropAnimationSideEffects({
-    styles: { active: { opacity: "0.5" } },
-  }),
-};
+  const update = (change: (list: Task[]) => Task[]) => tasks.mutate((d) => ({ tasks: change(d.tasks) }));
+  const put = (task: Task) => {
+    if (task.projectId === projectId) update((list) => upsert(list, task));
+  };
+  const drop = (taskId: string) => update((list) => list.filter((t) => t.id !== taskId));
 
-export function KanbanBoard() {
-  const [workspaceId, setWorkspaceId] = useState<string>("");
-  const [workspaceMembers, setWorkspaceMembers] = useState<any[]>([]);
-  
-  const [projects, setProjects] = useState<any[]>([]);
-  const [selectedProjectId, setSelectedProjectId] = useState<string>("");
-  const [projectsLoading, setProjectsLoading] = useState(true);
-
-  const selectedProjectIdRef = useRef(selectedProjectId);
-  useEffect(() => {
-    selectedProjectIdRef.current = selectedProjectId;
-  }, [selectedProjectId]);
-
-  const { socket, isConnected } = useSocket({
-    projectId: selectedProjectId || undefined,
-  });
-
-  const [columns, setColumns] = useState<Record<KanbanColumnId, string[]>>({
-    todo: [],
-    "in-progress": [],
-    "in-review": [],
-    done: [],
-  });
-  const [tasks, setTasks] = useState<Record<string, KanbanTask>>({});
-  const [activeId, setActiveId] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
-
-  // Modals state
-  const [isCreateOpen, setIsCreateOpen] = useState(false);
-  const [createTaskStatus, setCreateTaskStatus] = useState<string>("todo");
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
-
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  const { connected } = useRealtime(
+    {
+      "task.upserted": ({ task }) => put(task),
+      "task.deleted": ({ taskId }) => drop(taskId),
+      "task.reordered": (event) => {
+        if (event.projectId === projectId) update((list) => applyPositions(list, event.items));
+      },
+      "project.upserted": () => void projects.reload(),
+      "project.deleted": () => void projects.reload(),
+    },
+    () => {
+      void tasks.reload();
+      void projects.reload();
+    },
   );
 
-  // Immediate state update helper (used by both local modal creation and realtime socket)
-  const handleTaskCreated = useCallback((newTask: KanbanTask) => {
-    if (!newTask || !newTask.id) return;
+  const sensors = useSensors(
+    useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
+    // A press-and-hold on touch screens, so swiping still scrolls the board.
+    useSensor(TouchSensor, { activationConstraint: { delay: 200, tolerance: 8 } }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+      keyboardCodes: { start: ["Space"], cancel: ["Escape"], end: ["Space", "Enter"] },
+    }),
+  );
 
-    // If task belongs to a different project, don't add to this board
-    if (newTask.projectId && selectedProjectIdRef.current && newTask.projectId !== selectedProjectIdRef.current) {
-      return;
+  const onDragEnd = async ({ active, over }: DragEndEvent) => {
+    setDraggingId(null);
+    if (!over || !tasks.data) return;
+    const move = resolveDrop(tasks.data.tasks, String(active.id), String(over.id), TASK_STATUSES);
+    if (!move) return;
+
+    update((list) => applyPositions(list, move.items)); // optimistic
+    try {
+      await api(`/api/tasks/${active.id}`, { method: "PATCH", body: { status: move.status, index: move.index } });
+    } catch (err) {
+      toast.error(`Couldn't move the task: ${errorMessage(err)}`);
+      void tasks.reload();
     }
-
-    setTasks((prev) => ({
-      ...prev,
-      [newTask.id]: newTask,
-    }));
-
-    setColumns((prev) => {
-      const col = (newTask.status as KanbanColumnId) || "todo";
-      const validCol = isColumnId(col) ? col : "todo";
-
-      // Prevent duplicate task cards
-      const exists = findColumnForTask(newTask.id, prev);
-      if (exists) return prev;
-
-      return {
-        ...prev,
-        [validCol]: [newTask.id, ...(prev[validCol] || [])],
-      };
-    });
-  }, []);
-
-  // 1. Fetch Workspace & Projects on Mount
-  useEffect(() => {
-    let active = true;
-
-    // Fetch workspace details (members list)
-    fetch("/api/workspace?metrics=false")
-      .then((res) => res.json())
-      .then((data) => {
-        if (!active) return;
-        if (data.workspace) {
-          setWorkspaceId(data.workspace._id);
-          const membersList = (data.workspace.members || []).map((m: any, idx: number) => {
-            const u = m.userId;
-            if (!u) return null;
-            const isPopulated = typeof u === "object";
-            const id = isPopulated ? (u._id?.toString() || u.id?.toString()) : (u?.toString?.() || String(u));
-            const name = isPopulated ? (u.name || "Teammate") : "Teammate";
-            return {
-              id: id || `member-${idx}`,
-              name,
-            };
-          }).filter(Boolean);
-          setWorkspaceMembers(membersList);
-        }
-      })
-      .catch((err) => console.error("Failed to load workspace members:", err));
-
-    // Fetch projects
-    fetch("/api/projects")
-      .then((res) => res.json())
-      .then((data) => {
-        if (!active) return;
-        setProjectsLoading(false);
-        if (data.projects && data.projects.length > 0) {
-          setProjects(data.projects);
-          setSelectedProjectId(data.projects[0]._id || data.projects[0].id);
-        }
-      })
-      .catch((err) => {
-        console.error("Failed to fetch projects:", err);
-        if (active) setProjectsLoading(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  // 2. Fetch Tasks when selected project changes
-  const fetchTasks = () => {
-    if (!selectedProjectId) return;
-    setIsLoading(true);
-
-    fetch(`/api/tasks?projectId=${selectedProjectId}`)
-      .then((res) => res.json())
-      .then((data) => {
-        const newTasks: Record<string, KanbanTask> = {};
-        const newColumns: Record<KanbanColumnId, string[]> = {
-          todo: [],
-          "in-progress": [],
-          "in-review": [],
-          done: [],
-        };
-
-        (data.tasks || []).forEach((t: any) => {
-          newTasks[t.id] = t;
-          if (t.status && newColumns[t.status as KanbanColumnId]) {
-            newColumns[t.status as KanbanColumnId].push(t.id);
-          }
-        });
-
-        setTasks(newTasks);
-        setColumns(newColumns);
-        setIsLoading(false);
-      })
-      .catch((err) => {
-        console.error("Failed to load tasks:", err);
-        setIsLoading(false);
-      });
   };
 
-  useEffect(() => {
-    fetchTasks();
-  }, [selectedProjectId]);
-
-  // 3. Setup Socket.IO realtime events
-  useEffect(() => {
-    if (!socket) return;
-
-    const onTaskCreated = (task: KanbanTask) => {
-      console.log(`[Socket.IO Client] Event received: "taskCreated"`, task);
-      handleTaskCreated(task);
-    };
-
-    const onTaskUpdated = (task: KanbanTask) => {
-      console.log(`[Socket.IO Client] Event received: "taskUpdated"`, task);
-      if (task.projectId && selectedProjectIdRef.current && task.projectId !== selectedProjectIdRef.current) {
-        return;
-      }
-      setTasks((prev) => ({ ...prev, [task.id]: task }));
-      // Also sync column lists in case status changed from detail modal
-      setColumns((prev) => {
-        const newStatus = (task.status as KanbanColumnId) || "todo";
-        const oldStatus = findColumnForTask(task.id, prev);
-
-        if (oldStatus === newStatus) return prev;
-
-        const next = { ...prev };
-        if (oldStatus) {
-          next[oldStatus] = next[oldStatus].filter((id) => id !== task.id);
-        }
-        if (!next[newStatus].includes(task.id)) {
-          next[newStatus] = [task.id, ...next[newStatus]];
-        }
-        return next;
-      });
-    };
-
-    const onTaskMoved = (task: KanbanTask) => {
-      console.log(`[Socket.IO Client] Event received: "taskMoved"`, task);
-      if (task.projectId && selectedProjectIdRef.current && task.projectId !== selectedProjectIdRef.current) {
-        return;
-      }
-      setTasks((prev) => ({ ...prev, [task.id]: task }));
-      setColumns((prev) => {
-        const newStatus = (task.status as KanbanColumnId) || "todo";
-        const oldStatus = findColumnForTask(task.id, prev);
-
-        if (oldStatus === newStatus) return prev;
-
-        const next = { ...prev };
-        if (oldStatus) {
-          next[oldStatus] = next[oldStatus].filter((id) => id !== task.id);
-        }
-        if (!next[newStatus].includes(task.id)) {
-          next[newStatus] = [task.id, ...next[newStatus]];
-        }
-        return next;
-      });
-    };
-
-    const onTaskDeleted = ({ taskId, projectId }: { taskId: string; projectId?: string }) => {
-      console.log(`[Socket.IO Client] Event received: "taskDeleted"`, { taskId, projectId });
-      if (projectId && selectedProjectIdRef.current && projectId !== selectedProjectIdRef.current) {
-        return;
-      }
-      setTasks((prev) => {
-        const next = { ...prev };
-        delete next[taskId];
-        return next;
-      });
-      setColumns((prev) => {
-        const next = { ...prev };
-        for (const col of KANBAN_COLUMN_IDS) {
-          if (next[col].includes(taskId)) {
-            next[col] = next[col].filter((id) => id !== taskId);
-          }
-        }
-        return next;
-      });
-    };
-
-    const onProjectCreated = (newProject: any) => {
-      console.log(`[Socket.IO Client] Event received: "projectCreated"`, newProject);
-      fetch("/api/projects")
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.projects) {
-            setProjects(data.projects);
-            setSelectedProjectId((current) => current || (data.projects[0]?._id || data.projects[0]?.id));
-          }
-        })
-        .catch(console.error);
-    };
-
-    socket.on("taskCreated", onTaskCreated);
-    socket.on("taskUpdated", onTaskUpdated);
-    socket.on("taskMoved", onTaskMoved);
-    socket.on("taskDeleted", onTaskDeleted);
-    socket.on("projectCreated", onProjectCreated);
-    window.addEventListener("devcollab:projectCreated", onProjectCreated);
-
-    return () => {
-      socket.off("taskCreated", onTaskCreated);
-      socket.off("taskUpdated", onTaskUpdated);
-      socket.off("taskMoved", onTaskMoved);
-      socket.off("taskDeleted", onTaskDeleted);
-      socket.off("projectCreated", onProjectCreated);
-      window.removeEventListener("devcollab:projectCreated", onProjectCreated);
-    };
-  }, [socket, handleTaskCreated]);
-
-  const activeTask = activeId ? tasks[activeId] : null;
-
-  function onDragStart(event: DragStartEvent) {
-    setActiveId(String(event.active.id));
-  }
-
-  function onDragEnd(event: DragEndEvent) {
-    const { active, over } = event;
-    setActiveId(null);
-
-    if (!over) return;
-
-    const activeTaskId = String(active.id);
-    const overId = String(over.id);
-
-    if (activeTaskId === overId) return;
-
-    const activeColumn = findColumnForTask(activeTaskId, columns);
-    const overColumn = resolveOverColumn(overId, columns);
-
-    if (!activeColumn || !overColumn) return;
-
-    setColumns((prev) => {
-      if (activeColumn === overColumn) {
-        const list = prev[activeColumn];
-        const activeIndex = list.indexOf(activeTaskId);
-        if (activeIndex < 0) return prev;
-
-        if (isColumnId(overId)) return prev;
-
-        const overIndex = list.indexOf(overId);
-        if (overIndex < 0) return prev;
-
-        return {
-          ...prev,
-          [activeColumn]: arrayMove(list, activeIndex, overIndex),
-        };
-      }
-
-      const from = [...prev[activeColumn]];
-      const to = [...prev[overColumn]];
-      const fromIndex = from.indexOf(activeTaskId);
-      if (fromIndex < 0) return prev;
-
-      const [moved] = from.splice(fromIndex, 1);
-
-      if (isColumnId(overId)) {
-        to.push(moved);
-      } else {
-        const overIndex = to.indexOf(overId);
-        const insertAt = overIndex < 0 ? to.length : overIndex;
-        to.splice(insertAt, 0, moved);
-      }
-
-      return {
-        ...prev,
-        [activeColumn]: from,
-        [overColumn]: to,
-      };
-    });
-
-    // Persist status change to backend
-    if (activeColumn !== overColumn) {
-      const activeIndex = columns[activeColumn].indexOf(activeTaskId);
-
-      setTasks((prev) => {
-        const existing = prev[activeTaskId];
-        if (!existing) return prev;
-        return {
-          ...prev,
-          [activeTaskId]: {
-            ...existing,
-            status: overColumn,
-          },
-        };
-      });
-
-      apiClient(`/api/tasks/${activeTaskId}`, {
-        method: "PATCH",
-        body: { status: overColumn },
-      }).catch((err) => {
-        console.error("Failed to persist task status change:", err);
-        setTasks((prev) => {
-          const existing = prev[activeTaskId];
-          if (!existing) return prev;
-          return {
-            ...prev,
-            [activeTaskId]: {
-              ...existing,
-              status: activeColumn,
-            },
-          };
-        });
-
-        setColumns((prev) => {
-          const next: Record<KanbanColumnId, string[]> = { ...prev };
-          for (const col of KANBAN_COLUMN_IDS) {
-            if (next[col].includes(activeTaskId)) {
-              next[col] = next[col].filter((id) => id !== activeTaskId);
-            }
-          }
-
-          const list = [...next[activeColumn]];
-          const insertAt = activeIndex < 0 ? list.length : Math.min(activeIndex, list.length);
-          list.splice(insertAt, 0, activeTaskId);
-
-          return {
-            ...next,
-            [activeColumn]: list,
-          };
-        });
-      });
+  if (!fixedProjectId) {
+    if (projects.error && !projects.data) return <ErrorState message={projects.error} onRetry={projects.reload} />;
+    if (!projects.data) return <LoadingGrid className="h-64" />;
+    if (projects.data.projects.length === 0) {
+      return (
+        <EmptyState
+          icon={FolderKanban}
+          title="No projects yet"
+          description="Tasks live inside projects. Create a project to start your first board."
+          action={<Link href="/dashboard/projects" className={buttonClassName({ size: "sm" })}>Go to projects</Link>}
+        />
+      );
     }
   }
 
-  function onDragCancel() {
-    setActiveId(null);
-  }
-
-  const handleOpenAddTask = (status: string) => {
-    setCreateTaskStatus(status);
-    setIsCreateOpen(true);
-  };
-
-  const handleOpenTaskDetails = (taskId: string) => {
-    setSelectedTaskId(taskId);
-  };
-
-  if (projectsLoading) {
-    return (
-      <div className="flex flex-col items-center justify-center py-20 gap-3">
-        <Loader2 className="h-8 w-8 animate-spin text-indigo-400" />
-        <p className="text-sm text-muted-foreground">Loading projects...</p>
-      </div>
-    );
-  }
-
-  if (projects.length === 0) {
-    return (
-      <div className="text-center py-20 rounded-xl border border-border/30 bg-card/10 space-y-4">
-        <FolderKanban className="h-10 w-10 text-muted-foreground mx-auto opacity-50" />
-        <div className="space-y-1 max-w-sm mx-auto">
-          <h3 className="font-bold text-md text-foreground">No Projects Found</h3>
-          <p className="text-xs text-muted-foreground">
-            You must create a project in this workspace before you can add collaborative task boards.
-          </p>
-        </div>
-        <Link
-          href="/dashboard/projects"
-          className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-md hover:bg-indigo-500 hover:shadow-indigo-600/20 active:scale-95 transition-all w-fit cursor-pointer"
-        >
-          Go to Projects
-        </Link>
-      </div>
-    );
-  }
+  const list = tasks.data?.tasks;
+  const dragging = list?.find((t) => t.id === draggingId);
 
   return (
     <div className="space-y-4">
-      {/* Realtime toolbar with project selection */}
-      <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center justify-between rounded-lg border bg-card/30 p-4">
-        <div className="flex items-center gap-3">
-          <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider shrink-0">
-            Selected Project:
-          </span>
+      <div className="flex flex-wrap items-center gap-3">
+        {!fixedProjectId && projects.data ? (
           <select
-            value={selectedProjectId}
-            onChange={(e) => setSelectedProjectId(e.target.value)}
-            className="rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-bold text-foreground focus:outline-none"
+            aria-label="Project"
+            className={cn(fieldClass, "w-auto max-w-full font-medium")}
+            value={projectId}
+            onChange={(e) => router.replace(`/dashboard/board?project=${e.target.value}`)}
           >
-            {projects.map((p, idx) => (
-              <option key={p._id || p.id || `project-${idx}`} value={p._id || p.id}>
-                {p.title || p.name}
-              </option>
+            {projects.data.projects.map((p) => (
+              <option key={p.id} value={p.id}>{p.name}</option>
             ))}
           </select>
-        </div>
-
-        <div className="flex items-center gap-4 w-full sm:w-auto justify-between sm:justify-end">
-          <div className="flex items-center gap-2">
-            <span className={`h-2 w-2 rounded-full ${isConnected ? "bg-green-500 animate-pulse" : "bg-yellow-500"}`} />
-            <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-              {isConnected ? "Realtime Live Sync" : "Connecting..."}
-            </span>
-          </div>
-
-          <button
-            onClick={() => handleOpenAddTask("todo")}
-            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 cursor-pointer shadow-sm transition-all"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Add Task
-          </button>
-        </div>
+        ) : null}
+        <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
+          <span className={cn("h-2 w-2 rounded-full", connected ? "bg-emerald-500" : "bg-amber-500")} />
+          {connected ? "Live" : "Reconnecting…"}
+        </p>
+        <Button size="sm" className="ml-auto" onClick={() => setCreating("todo")} disabled={!projectId}>
+          <Plus className="h-4 w-4" aria-hidden />
+          Add task
+        </Button>
       </div>
 
-      {isLoading ? (
-        <div className="flex flex-col items-center justify-center py-20 gap-3">
-          <Loader2 className="h-8 w-8 animate-spin text-indigo-400" />
-          <p className="text-sm text-muted-foreground">Loading tasks...</p>
-        </div>
-      ) : (
+      {tasks.error && !list ? <ErrorState message={tasks.error} onRetry={tasks.reload} /> : null}
+      {!list && !tasks.error ? <LoadingGrid className="h-64" /> : null}
+
+      {list ? (
         <DndContext
+          id="kanban"
           sensors={sensors}
           collisionDetection={closestCorners}
-          onDragStart={onDragStart}
+          onDragStart={(e) => setDraggingId(String(e.active.id))}
           onDragEnd={onDragEnd}
-          onDragCancel={onDragCancel}
+          onDragCancel={() => setDraggingId(null)}
         >
-          <div className="grid min-h-[min(70vh,720px)] grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-            {KANBAN_COLUMN_IDS.map((columnId) => (
-              <KanbanColumn
-                key={columnId}
-                columnId={columnId}
-                taskIds={columns[columnId] || []}
-                tasks={tasks}
-                onTaskClick={handleOpenTaskDetails}
-                onAddTaskClick={handleOpenAddTask}
-              />
+          <div className="flex snap-x gap-3 overflow-x-auto pb-2 xl:grid xl:grid-cols-4 xl:overflow-visible">
+            {TASK_STATUSES.map((status) => (
+              <KanbanColumn key={status} status={status} tasks={columnTasks(list, status)} onOpenTask={setOpenTaskId} onAddTask={setCreating} />
             ))}
           </div>
-
-          <DragOverlay dropAnimation={dropAnimation}>
-            {activeTask ? (
-              <div className="max-w-[280px] rotate-2 cursor-grabbing opacity-95 shadow-xl">
-                <KanbanTaskCard task={activeTask} isOverlay />
-              </div>
-            ) : null}
-          </DragOverlay>
+          <DragOverlay>{dragging ? <div className="rotate-1 cursor-grabbing shadow-xl"><TaskCardFace task={dragging} /></div> : null}</DragOverlay>
         </DndContext>
-      )}
+      ) : null}
 
-      {/* Create Task Modal */}
-      {(workspaceId || (projects.find((p) => (p._id || p.id) === selectedProjectId)?.workspaceId)) && selectedProjectId && (
-        <CreateTaskModal
-          isOpen={isCreateOpen}
-          onClose={setIsCreateOpen}
-          workspaceId={workspaceId || (projects.find((p) => (p._id || p.id) === selectedProjectId)?.workspaceId) || ""}
-          projectId={selectedProjectId}
-          defaultStatus={createTaskStatus}
-          members={workspaceMembers}
-          onTaskCreated={handleTaskCreated}
-        />
-      )}
-
-      {/* Task Details Modal */}
-      {selectedTaskId && (
-        <TaskDetailsModal
-          isOpen={!!selectedTaskId}
-          onClose={(open) => {
-            if (!open) {
-              setSelectedTaskId(null);
-            }
-          }}
-          taskId={selectedTaskId}
-          members={workspaceMembers}
-          onDeleteSuccess={fetchTasks}
-        />
-      )}
+      {creating && projectId ? (
+        <CreateTaskModal projectId={projectId} initialStatus={creating} members={members} onClose={() => setCreating(null)} onCreated={put} />
+      ) : null}
+      {openTaskId ? (
+        <TaskDetailsModal taskId={openTaskId} members={members} onClose={() => setOpenTaskId(null)} onChanged={put} onDeleted={drop} />
+      ) : null}
     </div>
   );
 }

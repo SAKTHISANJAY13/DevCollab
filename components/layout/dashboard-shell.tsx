@@ -1,50 +1,43 @@
 "use client";
 
-import { useState } from "react";
-import AgentSidebar from "@/components/chatbot/AgentSidebar";
-import { DashboardFrame } from "@/components/layout/dashboard-frame";
+import { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 
-type DashboardShellProps = {
-  children: React.ReactNode;
-};
+import { AssistantPanel } from "@/components/chatbot/assistant-panel";
+import { SidebarContent } from "@/components/layout/sidebar-content";
+import { Topbar } from "@/components/layout/topbar";
 
-export function DashboardShell({ children }: DashboardShellProps) {
-  const [isAgentOpen, setIsAgentOpen] = useState(false);
+export function DashboardShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [assistantOpen, setAssistantOpen] = useState(false);
+
+  useEffect(() => setMenuOpen(false), [pathname]);
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-background text-foreground antialiased">
-      {/* Main workspace layout content */}
-      <div
-        className={`relative flex flex-col h-full min-h-0 transition-all duration-300 ease-in-out ${
-          isAgentOpen ? "w-[82%]" : "w-full"
-        }`}
-      >
-        {/* Toggle bar / Header override if needed, or simply let the frame handle page content */}
-        <div className="flex justify-end items-center px-6 py-3 border-b border-border/40 bg-secondary/10 shrink-0">
-          <button
-            onClick={() => setIsAgentOpen((prev) => !prev)}
-            className={`px-4 py-1.5 rounded-lg text-sm font-semibold tracking-wide shadow-sm transition-all duration-200 active:scale-[0.98] ${
-              isAgentOpen
-                ? "bg-purple-600/10 text-purple-400 border border-purple-500/20 hover:bg-purple-600/20"
-                : "bg-purple-600 text-white hover:bg-purple-500 hover:shadow-md hover:shadow-purple-900/10"
-            }`}
-          >
-            {isAgentOpen ? "Close Agent" : "AI Agent"}
-          </button>
-        </div>
+    <div className="dashboard-shell flex h-dvh w-full overflow-hidden bg-background text-foreground antialiased">
+      <aside className="hidden w-[240px] shrink-0 flex-col border-r border-border/70 bg-secondary/30 lg:flex">
+        <SidebarContent />
+      </aside>
 
-        {/* Existing child layout frames */}
-        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          <DashboardFrame isAgentOpen={isAgentOpen}>{children}</DashboardFrame>
-        </div>
+      {menuOpen ? (
+        <>
+          <button type="button" aria-label="Close menu" className="fixed inset-0 z-40 bg-black/60 lg:hidden" onClick={() => setMenuOpen(false)} />
+          <aside className="fixed inset-y-0 left-0 z-50 flex w-[min(280px,100vw-3rem)] flex-col border-r border-border bg-secondary shadow-2xl lg:hidden">
+            <SidebarContent onNavigate={() => setMenuOpen(false)} />
+          </aside>
+        </>
+      ) : null}
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <Topbar onMenuClick={() => setMenuOpen(true)} assistantOpen={assistantOpen} onToggleAssistant={() => setAssistantOpen((v) => !v)} />
+        <main className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6 lg:px-8">
+          <div className="mx-auto w-full max-w-6xl">{children}</div>
+        </main>
       </div>
 
-      {/* Slide-out Agent AI Sidebar panel */}
-      {isAgentOpen && (
-        <div className="w-[18%] h-full shrink-0 border-l border-border/40 bg-neutral-950 flex flex-col overflow-hidden animate-fade-in">
-          <AgentSidebar />
-        </div>
-      )}
+      {/* Kept mounted so the conversation survives closing the panel. */}
+      <AssistantPanel open={assistantOpen} onOpenChange={setAssistantOpen} />
     </div>
   );
 }

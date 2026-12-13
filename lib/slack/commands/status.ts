@@ -1,55 +1,51 @@
 import type { KnownBlock } from "@slack/types";
+import { Types } from "mongoose";
 
-import { projectService } from "@/lib/server/services/project.service";
-import { taskService } from "@/lib/server/tasks/task.service";
+import { connectDb } from "@/lib/db/mongoose";
+import { ProjectModel, TaskModel } from "@/lib/db/models";
 import { getAppBaseUrl, getSlackWorkspaceId } from "@/lib/slack/config";
 
-type ProjectSummary = {
-  id: string;
-  name: string;
-  status: string;
-  progress: number;
-  totalTasks: number;
-  doneTasks: number;
-  inProgressTasks: number;
-  overdueTasks: number;
-};
+async function loadSummaries(workspaceId: string) {
+  await connectDb();
+  const id = new Types.ObjectId(workspaceId);
+  const startOfToday = new Date(new Date().toISOString().slice(0, 10));
+  const count = (condition: object) => ({ $sum: { $cond: [condition, 1, 0] } });
 
-async function buildProjectSummaries(workspaceId: string): Promise<ProjectSummary[]> {
-  const projects = await projectService.list(workspaceId);
-  const now = new Date();
+  const [projects, stats] = await Promise.all([
+    ProjectModel.find({ workspaceId: id }).select("name status progress").sort({ createdAt: -1 }).limit(20).lean(),
+    TaskModel.aggregate<{ _id: Types.ObjectId; total: number; done: number; inProgress: number; overdue: number }>([
+      { $match: { workspaceId: id } },
+      {
+        $group: {
+          _id: "$projectId",
+          total: { $sum: 1 },
+          done: count({ $eq: ["$status", "done"] }),
+          inProgress: count({ $eq: ["$status", "in-progress"] }),
+          overdue: count({
+            $and: [
+              { $ne: ["$status", "done"] },
+              { $gt: ["$dueDate", null] },
+              { $lt: ["$dueDate", startOfToday] },
+            ],
+          }),
+        },
+      },
+    ]),
+  ]);
+  const byProject = new Map(stats.map((s) => [String(s._id), s]));
 
-  return Promise.all(
-    projects.map(async (project) => {
-      const projectId = String(project._id);
-      const tasks = await taskService.listByProject({ projectId });
-
-      const doneTasks = tasks.filter((task) => task.status === "done").length;
-      const inProgressTasks = tasks.filter((task) => task.status === "in-progress").length;
-      const overdueTasks = tasks.filter(
-        (task) =>
-          task.status !== "done" &&
-          task.dueDate &&
-          new Date(task.dueDate) < now,
-      ).length;
-
-      return {
-        id: projectId,
-        name: String((project as { title?: string; name?: string }).title ?? project.name ?? "Untitled"),
-        status: String(project.status ?? "active"),
-        progress: Number(project.progress ?? 0),
-        totalTasks: tasks.length,
-        doneTasks,
-        inProgressTasks,
-        overdueTasks,
-      };
-    }),
-  );
+  return projects.map((p) => ({
+    id: String(p._id),
+    name: p.name,
+    status: p.status,
+    progress: p.progress ?? 0,
+    ...(byProject.get(String(p._id)) ?? { total: 0, done: 0, inProgress: 0, overdue: 0 }),
+  }));
 }
 
-function formatStatusBlocks(summaries: ProjectSummary[]): KnownBlock[] {
-  const appUrl = getAppBaseUrl();
+type Summary = Awaited<ReturnType<typeof loadSummaries>>[number];
 
+function formatStatusBlocks(summaries: Summary[]): KnownBlock[] {
   if (summaries.length === 0) {
     return [
       {
@@ -62,68 +58,35 @@ function formatStatusBlocks(summaries: ProjectSummary[]): KnownBlock[] {
     ];
   }
 
-  const blocks: KnownBlock[] = [
-    {
-      type: "header",
-      text: { type: "plain_text", text: "DevCollab — Workspace Status", emoji: true },
-    },
-    {
-      type: "context",
-      elements: [
-        {
-          type: "mrkdwn",
-          text: `${summaries.length} active project${summaries.length === 1 ? "" : "s"}`,
-        },
-      ],
-    },
+  const appUrl = getAppBaseUrl();
+  return [
+    { type: "header", text: { type: "plain_text", text: "DevCollab — Workspace Status", emoji: true } },
     { type: "divider" },
-  ];
-
-  for (const project of summaries) {
-    const overdueLine =
-      project.overdueTasks > 0 ? ` • *${project.overdueTasks} overdue*` : "";
-
-    blocks.push({
+    ...summaries.map((p): KnownBlock => ({
       type: "section",
       text: {
         type: "mrkdwn",
         text: [
-          `*${project.name}*`,
-          `Status: \`${project.status}\` • Progress: *${project.progress}%*`,
-          `${project.doneTasks}/${project.totalTasks} done • ${project.inProgressTasks} in progress${overdueLine}`,
+          `*${p.name}*`,
+          `Status: \`${p.status}\` • Progress: *${p.progress}%*`,
+          `${p.done}/${p.total} done • ${p.inProgress} in progress${p.overdue ? ` • *${p.overdue} overdue*` : ""}`,
         ].join("\n"),
       },
       accessory: {
         type: "button",
         text: { type: "plain_text", text: "Open", emoji: true },
-        url: `${appUrl}/dashboard/projects/${project.id}`,
-        action_id: `view_project_${project.id}`,
+        url: `${appUrl}/dashboard/projects/${p.id}`,
+        action_id: `view_project_${p.id}`,
       },
-    });
-  }
-
-  blocks.push({ type: "divider" });
-  blocks.push({
-    type: "context",
-    elements: [
-      {
-        type: "mrkdwn",
-        text: "Use `/devcollab help` for more commands.",
-      },
-    ],
-  });
-
-  return blocks;
+    })),
+  ];
 }
 
 export async function buildStatusResponse() {
-  const workspaceId = getSlackWorkspaceId();
-  const summaries = await buildProjectSummaries(workspaceId);
-  const blocks = formatStatusBlocks(summaries);
-
+  const summaries = await loadSummaries(getSlackWorkspaceId());
   return {
     response_type: "ephemeral" as const,
     text: `DevCollab status — ${summaries.length} project(s)`,
-    blocks,
+    blocks: formatStatusBlocks(summaries),
   };
 }

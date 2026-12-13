@@ -1,33 +1,30 @@
-import { DashboardShell } from "@/components/layout/dashboard-shell";
 import { redirect } from "next/navigation";
 
-import { SocketProvider } from "@/providers/socket-provider";
+import { ToastProvider } from "@/components/feedback/toast";
+import { DashboardShell } from "@/components/layout/dashboard-shell";
+import { findActiveWorkspace, getCurrentUser } from "@/lib/server/auth/authz";
 import { ProjectModalProvider } from "@/providers/project-modal-provider";
-import { getCurrentMongoUser } from "@/lib/server/auth/getCurrentMongoUser";
-import { getActiveWorkspace } from "@/lib/server/auth/getActiveWorkspace";
+import { RealtimeProvider } from "@/providers/realtime-provider";
+import { WorkspaceProvider } from "@/providers/workspace-provider";
 
-export default async function DashboardLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
-  const dbUser = await getCurrentMongoUser();
-  if (!dbUser) {
-    redirect("/sign-in");
-  }
+export default async function DashboardLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+  const user = await getCurrentUser();
+  if (!user) redirect("/sign-in");
 
-  const userWorkspace = await getActiveWorkspace(dbUser);
-  if (!userWorkspace) {
-    redirect("/onboarding");
-  }
+  const workspace = await findActiveWorkspace(user._id);
+  if (!workspace) redirect("/onboarding");
 
-  const workspaceId = userWorkspace._id.toString();
+  const workspaceId = String(workspace._id);
 
   return (
-    <SocketProvider workspaceId={workspaceId}>
-      <ProjectModalProvider workspaceId={workspaceId}>
-        <DashboardShell>{children}</DashboardShell>
-      </ProjectModalProvider>
-    </SocketProvider>
+    <ToastProvider>
+      <RealtimeProvider workspaceId={workspaceId}>
+        <WorkspaceProvider workspaceId={workspaceId}>
+          <ProjectModalProvider>
+            <DashboardShell>{children}</DashboardShell>
+          </ProjectModalProvider>
+        </WorkspaceProvider>
+      </RealtimeProvider>
+    </ToastProvider>
   );
 }

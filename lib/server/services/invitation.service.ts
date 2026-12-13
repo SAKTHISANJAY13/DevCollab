@@ -1,149 +1,84 @@
-import { InvitationModel } from '@/lib/db/models/invitation.model';
-import { WorkspaceModel } from '@/lib/db/models/workspace.model';
-import { UserModel } from '@/lib/db/models/user.model';
-import { generateInvitationToken } from '@/lib/utils/tokenUtils';
-import { connectMongoose } from '@/lib/db/mongoose';
-import type { InvitationDoc } from '@/lib/db/models/invitation.model';
-import { realtimeBroker } from '@/lib/server/realtime-broker';
+import { randomBytes } from "crypto";
+import { InvitationModel, UserModel, WorkspaceModel } from "@/lib/db/models";
+import { HttpError } from "@/lib/server/http";
+import { admitMember, publish } from "@/lib/server/realtime/broker";
+import { logActivity } from "./activity.service";
 
-export const invitationService = {
-  /**
-   * Create a new invitation and send email.
-   * @param workspaceId - ID of the workspace
-   * @param inviterId - clerkUserId of the user sending the invite
-   * @param email - email address of the invitee
-   * @param role - role to assign (admin | member)
-   */
-  async createInvitation(
-    workspaceId: string,
-    inviterId: string,
-    email: string,
-    role: 'admin' | 'member' = 'member'
-  ): Promise<{ invitation: InvitationDoc; resent: boolean }> {
-    const conn = await connectMongoose();
-    if (!conn) throw new Error('Database connection failed');
+const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-    // Verify workspace exists and inviter is owner or admin
-    const workspace = await WorkspaceModel.findById(workspaceId);
-    if (!workspace) throw new Error('Workspace not found');
-    const isAuthorized = workspace.members.some(
-      (m: any) => m.userId.toString() === inviterId && (m.role === 'owner' || m.role === 'admin')
-    );
-    if (!isAuthorized) throw new Error('Only owners or admins can invite members');
+export async function createInvitation(
+  workspace: { _id: unknown; members: Array<{ userId: unknown }> },
+  inviterId: unknown,
+  email: string,
+  role: "admin" | "member",
+) {
+  const workspaceId = String(workspace._id);
+  const existingUser = await UserModel.findOne({ email }).select("_id").lean();
+  if (existingUser && workspace.members.some((m) => String(m.userId) === String(existingUser._id))) {
+    throw new HttpError(409, "That person is already a member of this workspace");
+  }
 
-    // Check if user is already a member of the workspace
-    const userWithEmail = await UserModel.findOne({ email });
-    if (userWithEmail) {
-      const isAlreadyMember = workspace.members.some(
-        (m: any) => m.userId.toString() === userWithEmail._id.toString()
-      );
-      if (isAlreadyMember) {
-        const err = new Error('User is already a member of this workspace');
-        (err as any).statusCode = 409;
-        throw err;
-      }
-    }
+  // Re-inviting replaces the old link.
+  await InvitationModel.deleteMany({ workspaceId, email, status: { $ne: "accepted" } });
+  const invitation = await InvitationModel.create({
+    workspaceId,
+    email,
+    role,
+    token: randomBytes(32).toString("hex"),
+    invitedBy: String(inviterId),
+    expiresAt: new Date(Date.now() + INVITATION_TTL_MS),
+  });
+  await publish(workspaceId, "team.changed", {});
+  return { token: invitation.token, email, role };
+}
 
-    // Check for existing pending unexpired invitation for same email + workspace
-    const existing = await InvitationModel.findOne({
-      workspaceId,
-      email,
-      status: 'pending',
-      expiresAt: { $gt: new Date() },
-    });
+async function findPending(token: string) {
+  const invitation = await InvitationModel.findOne({ token: String(token) });
+  if (!invitation || invitation.status !== "pending" || invitation.expiresAt < new Date()) {
+    throw new HttpError(404, "This invitation link is invalid or has expired");
+  }
+  return invitation;
+}
 
-    let resent = false;
-    if (existing) {
-      // delete the old invitation to keep DB clean
-      await InvitationModel.deleteOne({ _id: existing._id });
-      resent = true;
-    } else {
-      // Clean up any other expired/pending invitations for this user and workspace to avoid duplicates
-      await InvitationModel.deleteMany({ workspaceId, email, status: { $in: ['pending', 'expired'] } });
-    }
+/** What the holder of a link may see before signing in. */
+export async function previewInvitation(token: string) {
+  const invitation = await findPending(token);
+  const workspace = await WorkspaceModel.findById(invitation.workspaceId).select("name").lean();
+  if (!workspace) throw new HttpError(404, "This invitation link is invalid or has expired");
+  return { email: invitation.email, role: invitation.role, workspaceName: workspace.name };
+}
 
+/**
+ * Joins the workspace. `verifiedEmails` must come from the identity provider:
+ * holding the link is not enough, you also have to own the invited address.
+ */
+export async function acceptInvitation(
+  token: string,
+  user: { _id: unknown; name: string; avatarUrl?: string | null },
+  verifiedEmails: string[],
+) {
+  const invitation = await findPending(token);
+  if (!verifiedEmails.some((e) => e.toLowerCase() === invitation.email.toLowerCase())) {
+    throw new HttpError(403, `This invitation is for ${invitation.email}. Sign in with that email address.`);
+  }
 
+  // Claim the invitation atomically so it can only ever be used once.
+  const claimed = await InvitationModel.findOneAndUpdate(
+    { _id: invitation._id, status: "pending" },
+    { $set: { status: "accepted" } },
+  );
+  if (!claimed) throw new HttpError(409, "This invitation has already been used");
 
-    const token = generateInvitationToken();
-    const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + 7); // 7 days expiration (configurable)
-
-    const invitation = await InvitationModel.create({
-      workspaceId,
-      email,
-      role,
-      token,
-      invitedBy: inviterId,
-      expiresAt,
-    });
-
-    // Emit realtime event
-    await realtimeBroker.publish("global", "invitationsUpdated", { workspaceId: workspaceId.toString() });
-
-    return { invitation, resent };
-  },
-
-  /** Validate a token (used by GET /invite/[token]) */
-  async validateToken(token: string) {
-    const conn = await connectMongoose();
-    if (!conn) throw new Error('Database connection failed');
-    const invitation = await InvitationModel.findOne({ token }).populate('workspaceId');
-    if (!invitation) throw new Error('Invalid invitation token');
-    if (invitation.status !== 'pending') throw new Error('Invitation already used or expired');
-    if (invitation.expiresAt < new Date()) {
-      invitation.status = 'expired';
-      await invitation.save();
-      throw new Error('Invitation has expired');
-    }
-    return invitation;
-  },
-
-  /** Accept an invitation after user is authenticated */
-  async acceptInvitation(token: string, userClerkId: string) {
-    const conn = await connectMongoose();
-    if (!conn) throw new Error('Database connection failed');
-    const invitation = await InvitationModel.findOne({ token });
-    if (!invitation) throw new Error('Invalid invitation token');
-    if (invitation.status !== 'pending') throw new Error('Invitation already used or expired');
-    if (invitation.expiresAt < new Date()) {
-      invitation.status = 'expired';
-      await invitation.save();
-      throw new Error('Invitation has expired');
-    }
-
-    // Ensure user exists (or create a placeholder if not yet in DB)
-    let user = await UserModel.findOne({ clerkUserId: userClerkId });
-    if (!user) {
-      // Create minimal user record – email is already known from invitation
-      user = await UserModel.create({
-        clerkUserId: userClerkId,
-        email: invitation.email,
-        name: invitation.email.split('@')[0],
-        avatarUrl: '',
-      });
-    }
-
-    // Add user to workspace members
-    await WorkspaceModel.updateOne(
-      { _id: invitation.workspaceId },
-      { $push: { members: { userId: user._id, role: invitation.role } } }
-    );
-
-    // Update invitation status
-    invitation.status = 'accepted';
-    await invitation.save();
-
-    // Broadcast realtime updates
-    await realtimeBroker.publish("global", "teamUpdated", { workspaceId: invitation.workspaceId.toString() });
-    await realtimeBroker.publish("global", "invitationsUpdated", { workspaceId: invitation.workspaceId.toString() });
-
-    return { workspaceId: invitation.workspaceId, userId: user._id };
-  },
-
-  /** Optional cleanup – mark pending invites past expiration as expired */
-  async expireOldInvitations() {
-    const conn = await connectMongoose();
-    if (!conn) throw new Error('Database connection failed');
-    await InvitationModel.updateMany({ status: 'pending', expiresAt: { $lt: new Date() } }, { status: 'expired' });
-  },
-};
+  const workspaceId = String(invitation.workspaceId);
+  const userId = String(user._id);
+  const joined = await WorkspaceModel.updateOne(
+    { _id: workspaceId, "members.userId": { $ne: userId } },
+    { $push: { members: { userId, role: invitation.role } } },
+  );
+  if (joined.modifiedCount) {
+    await admitMember(workspaceId, userId);
+    await publish(workspaceId, "team.changed", {});
+    await logActivity({ workspaceId, actor: user, action: "joined the", target: "workspace" });
+  }
+  return { workspaceId };
+}

@@ -1,1 +1,4 @@
-export { POST, runtime, dynamic } from "../events/route";
+export { POST } from "../events/route";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";

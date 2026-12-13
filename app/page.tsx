@@ -1,6 +1,6 @@
 import Link from "next/link";
 
-import { Button } from "@/components/ui/button";
+import { buttonClassName } from "@/components/ui/button";
 
 export default function HomePage() {
   return (
@@ -13,16 +13,16 @@ export default function HomePage() {
           Ship faster with your team
         </h1>
         <p className="mt-4 text-lg text-muted-foreground">
-          A modern SaaS dashboard for planning, tracking, and collaborating on
-          software projects.
+          Projects, live Kanban boards and a project-aware AI assistant for small
+          development teams.
         </p>
       </div>
       <div className="flex flex-wrap items-center justify-center gap-4">
-        <Link href="/dashboard">
-          <Button>Open dashboard</Button>
+        <Link href="/dashboard" className={buttonClassName({})}>
+          Open dashboard
         </Link>
-        <Link href="/sign-in">
-          <Button variant="outline">Sign in</Button>
+        <Link href="/sign-in" className={buttonClassName({ variant: "outline" })}>
+          Sign in
         </Link>
       </div>
     </main>

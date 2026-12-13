@@ -17,10 +17,10 @@ export function registerCommandListeners(app: App) {
 
       await respond(buildHelpResponse());
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Something went wrong.";
+      console.error("Slack command failed:", error);
       await respond({
         response_type: "ephemeral",
-        text: `DevCollab error: ${message}`,
+        text: "DevCollab couldn't complete that command. Please try again.",
       });
     }
   });
