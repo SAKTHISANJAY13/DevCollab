@@ -1,12 +1,13 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { UserButton, useUser } from "@clerk/nextjs";
+import { useUser } from "@clerk/nextjs";
+import { ProfileMenu } from "@/components/layout/profile-menu";
 import { Loader2, Sparkles, Building2, Globe, FileText } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 export default function OnboardingPage() {
-  const { user, isLoaded } = useUser();
+  const { isLoaded } = useUser();
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
   const [description, setDescription] = useState("");
@@ -63,8 +64,7 @@ export default function OnboardingPage() {
   return (
     <main className="flex min-h-screen items-center justify-center px-4 py-12 bg-background text-foreground selection:bg-primary/30">
       <div className="absolute top-4 right-4 flex items-center gap-2">
-        <span className="text-xs text-muted-foreground">{user?.emailAddresses?.[0]?.emailAddress}</span>
-        <UserButton />
+        <ProfileMenu />
       </div>
 
       <div className="w-full max-w-md space-y-8 rounded-2xl border border-border/50 bg-gradient-to-br from-card/60 to-card/10 p-8 shadow-2xl backdrop-blur-xl">

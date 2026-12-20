@@ -16,6 +16,13 @@ export const clerkTheme = {
     colorTextSecondary: "#a1a1aa",
     colorDanger: "#f43f5e",
     colorSuccess: "#10b981",
+    // Current names for the text and input colours above; without them Clerk
+    // draws dark text on these dark surfaces.
+    colorForeground: "#ececee",
+    colorMutedForeground: "#a1a1aa",
+    colorNeutral: "#ececee",
+    colorInput: "#0e0a16",
+    colorInputForeground: "#ffffff",
   },
   elements: {
     // Root container alignment

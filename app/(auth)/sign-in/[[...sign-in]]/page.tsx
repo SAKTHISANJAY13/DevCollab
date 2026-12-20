@@ -1,10 +1,10 @@
 import { SignIn } from "@clerk/nextjs";
-import { clerkTheme } from "@/lib/clerk-theme";
+import { clerkAuthTheme } from "@/lib/clerk-auth-theme";
 
 export default function SignInPage() {
   return (
     <SignIn
-      appearance={clerkTheme}
+      appearance={clerkAuthTheme}
       signUpUrl="/sign-up"
       fallbackRedirectUrl="/dashboard"
     />
