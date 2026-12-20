@@ -3,6 +3,7 @@ import { InvitationModel, UserModel, WorkspaceModel } from "@/lib/db/models";
 import { HttpError } from "@/lib/server/http";
 import { admitMember, publish } from "@/lib/server/realtime/broker";
 import { logActivity } from "./activity.service";
+import { notifyInvitation, removeNotifications } from "./notification.service";
 
 const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -18,8 +19,13 @@ export async function createInvitation(
     throw new HttpError(409, "That person is already a member of this workspace");
   }
 
-  // Re-inviting replaces the old link.
-  await InvitationModel.deleteMany({ workspaceId, email, status: { $ne: "accepted" } });
+  // Re-inviting replaces the old link, and its notification.
+  const replaced = await InvitationModel.find({ workspaceId, email, status: { $ne: "accepted" } }).select("_id").lean();
+  if (replaced.length) {
+    const ids = replaced.map((i) => i._id);
+    await InvitationModel.deleteMany({ _id: { $in: ids } });
+    await removeNotifications({ invitationId: { $in: ids } });
+  }
   const invitation = await InvitationModel.create({
     workspaceId,
     email,
@@ -29,6 +35,7 @@ export async function createInvitation(
     expiresAt: new Date(Date.now() + INVITATION_TTL_MS),
   });
   await publish(workspaceId, "team.changed", {});
+  await notifyInvitation(invitation, inviterId);
   return { token: invitation.token, email, role };
 }
 

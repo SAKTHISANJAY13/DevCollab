@@ -4,6 +4,7 @@ import { publish } from "@/lib/server/realtime/broker";
 import { toProject, USER_FIELDS } from "@/lib/server/serializers";
 import type { CreateProjectInput, UpdateProjectInput } from "@/lib/validation";
 import { logActivity } from "./activity.service";
+import { removeNotifications } from "./notification.service";
 
 type Actor = { _id: unknown; name: string; avatarUrl?: string | null };
 
@@ -70,6 +71,7 @@ export async function deleteProject(project: { _id: unknown; workspaceId: unknow
   const workspaceId = String(project.workspaceId);
   await TaskModel.deleteMany({ projectId });
   await ActivityModel.deleteMany({ projectId });
+  await removeNotifications({ projectId });
   await ProjectModel.deleteOne({ _id: projectId });
   await publish(workspaceId, "project.deleted", { projectId });
   await logActivity({ workspaceId, actor, action: "deleted project", target: project.name });

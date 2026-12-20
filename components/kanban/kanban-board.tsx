@@ -47,7 +47,19 @@ export function KanbanBoard({ projectId: fixedProjectId }: { projectId?: string 
 
   const tasks = useApi<{ tasks: Task[] }>(projectId ? `/api/tasks?projectId=${projectId}` : null);
   const [creating, setCreating] = useState<TaskStatus | null>(null);
-  const [openTaskId, setOpenTaskId] = useState<string | null>(null);
+  // `?task=` opens a card directly; notifications link to it.
+  const linkedTaskId = params?.get("task") ?? null;
+  const [openTaskId, setOpenTaskId] = useState<string | null>(linkedTaskId);
+  const [seenLink, setSeenLink] = useState(linkedTaskId);
+  if (linkedTaskId !== seenLink) {
+    setSeenLink(linkedTaskId);
+    if (linkedTaskId) setOpenTaskId(linkedTaskId);
+  }
+  const closeTask = () => {
+    setOpenTaskId(null);
+    // Drop the link so the same notification can open the card again.
+    if (linkedTaskId) router.replace(`/dashboard/board?project=${projectId}`, { scroll: false });
+  };
   const [draggingId, setDraggingId] = useState<string | null>(null);
 
   const update = (change: (list: Task[]) => Task[]) => tasks.mutate((d) => ({ tasks: change(d.tasks) }));
@@ -165,7 +177,7 @@ export function KanbanBoard({ projectId: fixedProjectId }: { projectId?: string 
         <CreateTaskModal projectId={projectId} initialStatus={creating} members={members} onClose={() => setCreating(null)} onCreated={put} />
       ) : null}
       {openTaskId ? (
-        <TaskDetailsModal taskId={openTaskId} members={members} onClose={() => setOpenTaskId(null)} onChanged={put} onDeleted={drop} />
+        <TaskDetailsModal key={openTaskId} taskId={openTaskId} members={members} onClose={closeTask} onChanged={put} onDeleted={drop} />
       ) : null}
     </div>
   );

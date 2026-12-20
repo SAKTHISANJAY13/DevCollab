@@ -1,5 +1,5 @@
 /** Server → client real-time events. Every event belongs to exactly one workspace. */
-import type { Activity, Comment, Project, Task, TaskPosition } from "@/types";
+import type { Activity, AppNotification, Comment, Project, Task, TaskPosition } from "@/types";
 
 export type RealtimeEvents = {
   "task.upserted": { task: Task };
@@ -12,6 +12,15 @@ export type RealtimeEvents = {
   /** Members, roles or invitations changed. Carries no data: clients refetch with their own permissions. */
   "team.changed": Record<string, never>;
 };
+
+/** Private events, sent only to one user's own room, whichever workspace they have open. */
+export type UserEvents = {
+  "notification.created": { notification: AppNotification };
+  /** Read state changed or notifications were removed: refetch. */
+  "notifications.changed": Record<string, never>;
+};
+
+export type UserEventName = keyof UserEvents;
 
 export type RealtimeEventName = keyof RealtimeEvents;
 

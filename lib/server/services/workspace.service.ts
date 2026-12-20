@@ -5,6 +5,7 @@ import { admitMember, evictMember, publish } from "@/lib/server/realtime/broker"
 import { MANAGERS } from "@/lib/server/auth/authz";
 import type { Invitation, Member, WorkspaceData, WorkspaceRole, WorkspaceSummary } from "@/types";
 import { logActivity } from "./activity.service";
+import { removeNotifications } from "./notification.service";
 
 type Actor = { _id: unknown; name: string; avatarUrl?: string | null };
 type WorkspaceDocLike = {
@@ -83,6 +84,7 @@ export async function deleteWorkspace(workspaceId: unknown) {
     InvitationModel.deleteMany({ workspaceId: id }),
   ]);
   await WorkspaceModel.deleteOne({ _id: id });
+  await removeNotifications({ workspaceId: id });
   await publish(id, "team.changed", {});
 }
 
@@ -104,6 +106,8 @@ export async function removeMember(workspaceId: unknown, actor: Actor, memberId:
   // Announce first so the removed user's open tabs notice, then cut off their live updates.
   await publish(id, "team.changed", {});
   await evictMember(id, memberId);
+  // Task titles from this workspace shouldn't stay with someone who has left it.
+  await removeNotifications({ workspaceId: id, recipientId: memberId });
   const member = await UserModel.findById(memberId).select("name").lean();
   await logActivity({ workspaceId: id, actor, action: "removed member", target: member?.name ?? "a member" });
 }

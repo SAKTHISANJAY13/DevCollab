@@ -1,6 +1,6 @@
 import { createClient } from "redis";
-import type { RealtimeEventName, RealtimeEvents } from "@/events/realtime";
-import { admitLocal, emitLocal, evictLocal } from "./socket";
+import type { RealtimeEventName, RealtimeEvents, UserEventName, UserEvents } from "@/events/realtime";
+import { admitLocal, emitLocal, emitUserLocal, evictLocal } from "./socket";
 
 /**
  * Publishes real-time events. With REDIS_URL set, messages go through Redis so
@@ -13,6 +13,7 @@ const RETRY_AFTER_MS = 30_000;
 
 type Message =
   | { type: "emit"; workspaceId: string; event: RealtimeEventName; payload: object }
+  | { type: "user"; userId: string; event: UserEventName; payload: object }
   | { type: "evict" | "admit"; workspaceId: string; userId: string };
 
 type RedisClient = ReturnType<typeof createClient>;
@@ -26,6 +27,7 @@ const state: BrokerState = (globalForBroker.__devcollabBroker ??= { connection: 
 
 function deliver(message: Message) {
   if (message.type === "emit") emitLocal(message.workspaceId, message.event, message.payload);
+  else if (message.type === "user") emitUserLocal(message.userId, message.event, message.payload);
   else if (message.type === "evict") evictLocal(message.workspaceId, message.userId);
   else admitLocal(message.workspaceId, message.userId);
 }
@@ -96,6 +98,11 @@ async function send(message: Message) {
 /** Never throws: a real-time failure must not fail a write that already succeeded. */
 export function publish<E extends RealtimeEventName>(workspaceId: string, event: E, payload: RealtimeEvents[E]) {
   return send({ type: "emit", workspaceId, event, payload });
+}
+
+/** A private event for one user. Never throws. */
+export function publishToUser<E extends UserEventName>(userId: string, event: E, payload: UserEvents[E]) {
+  return send({ type: "user", userId, event, payload });
 }
 
 export const evictMember = (workspaceId: string, userId: string) => send({ type: "evict", workspaceId, userId });

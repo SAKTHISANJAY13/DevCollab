@@ -7,6 +7,7 @@ import { connectDb } from "@/lib/db/mongoose";
 import { InvitationModel } from "@/lib/db/models";
 import { publish } from "@/lib/server/realtime/broker";
 import { acceptInvitation, previewInvitation } from "@/lib/server/services/invitation.service";
+import { removeNotifications } from "@/lib/server/services/notification.service";
 
 type Context = { params: Promise<{ token: string }> };
 
@@ -37,6 +38,7 @@ export const DELETE = route(async (_req: Request, { params }: Context) => {
   const { role } = await requireWorkspace(workspaceId, MANAGERS);
   if (invitation.role === "admin") assertRole(role, ["owner"], "Only the owner can revoke an admin invitation");
   await invitation.deleteOne();
+  await removeNotifications({ invitationId: invitation._id });
   await publish(workspaceId, "team.changed", {});
   return NextResponse.json({ ok: true });
 });

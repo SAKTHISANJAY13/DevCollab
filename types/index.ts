@@ -90,6 +90,18 @@ export type Metrics = {
 
 export type DashboardData = { metrics: Metrics; projects: Project[]; activities: Activity[] };
 
+export type AppNotification = {
+  id: string;
+  type: "task_assigned" | "task_status" | "comment" | "invitation";
+  title: string;
+  message: string;
+  isRead: boolean;
+  createdAt: string;
+  workspaceId: string;
+  /** Where clicking goes; null when there is nowhere left to go. */
+  href: string | null;
+};
+
 export type AiProvider = (typeof AI_PROVIDERS)[number];
 
 export type AiStatus = {

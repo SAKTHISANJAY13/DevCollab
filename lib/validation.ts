@@ -107,6 +107,12 @@ export const commentSchema = z.object({
   content: z.string().trim().min(1, "Comment cannot be empty").max(2000),
 });
 
+export const notificationQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(50).default(15),
+  /** Opaque value from the previous page's `nextCursor`. */
+  cursor: z.string().regex(/^\d{1,15}_[0-9a-f]{24}$/, "Invalid cursor").optional(),
+});
+
 export const AI_PROVIDERS = ["openai", "groq", "anthropic", "gemini"] as const;
 export const CHAT_LIMITS = { message: 4000, history: 12, total: 16000 } as const;
 

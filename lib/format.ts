@@ -23,3 +23,15 @@ export const formatDateTime = (iso: string) =>
 
 export const isOverdue = (dueDate: string, status: TaskStatus) =>
   Boolean(dueDate) && status !== "done" && dueDate < new Date().toISOString().slice(0, 10);
+
+const relative = new Intl.RelativeTimeFormat("en-US", { numeric: "auto" });
+
+/** "now", "5 minutes ago", "yesterday"; a date once it is over a week old. */
+export function timeAgo(iso: string, now = Date.now()) {
+  const seconds = Math.max(0, Math.round((now - new Date(iso).getTime()) / 1000));
+  if (seconds < 60) return "now";
+  if (seconds < 3600) return relative.format(-Math.floor(seconds / 60), "minute");
+  if (seconds < 86_400) return relative.format(-Math.floor(seconds / 3600), "hour");
+  if (seconds < 7 * 86_400) return relative.format(-Math.floor(seconds / 86_400), "day");
+  return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}

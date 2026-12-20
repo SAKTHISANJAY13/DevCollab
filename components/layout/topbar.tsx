@@ -4,6 +4,7 @@ import { Menu, Sparkles } from "lucide-react";
 import { usePathname } from "next/navigation";
 
 import { ProfileMenu } from "@/components/layout/profile-menu";
+import { NotificationBell } from "@/components/notifications/notification-bell";
 import { Button } from "@/components/ui/button";
 import { dashboardNav } from "@/lib/constants";
 
@@ -23,6 +24,7 @@ export function Topbar({ onMenuClick, assistantOpen, onToggleAssistant }: Topbar
         <Sparkles className="h-4 w-4 text-primary" aria-hidden />
         AI assistant
       </Button>
+      <NotificationBell />
       <ProfileMenu />
     </header>
   );

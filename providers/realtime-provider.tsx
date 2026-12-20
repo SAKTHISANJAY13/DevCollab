@@ -4,7 +4,7 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useAuth } from "@clerk/nextjs";
 import { io, type Socket } from "socket.io-client";
 
-import { SOCKET_PATH, type RealtimeEventName, type RealtimePayload } from "@/events/realtime";
+import { SOCKET_PATH, type RealtimeEventName, type RealtimePayload, type UserEventName, type UserEvents } from "@/events/realtime";
 
 type RealtimeContextValue = { socket: Socket | null; connected: boolean; workspaceId: string };
 
@@ -106,4 +106,35 @@ export function useRealtime(handlers: Handlers = {}, onResync?: () => void) {
   }, [socket, workspaceId, eventNames]);
 
   return { connected };
+}
+
+type UserHandlers = { [E in UserEventName]?: (payload: UserEvents[E]) => void };
+
+/**
+ * Subscribes to the signed-in user's private events, on the same socket and
+ * whichever workspace is open. `onConnect` runs on every (re)connect.
+ */
+export function useUserRealtime(handlers: UserHandlers, onConnect: () => void) {
+  const { socket } = useContext(RealtimeContext);
+  const latest = useRef({ handlers, onConnect });
+  useEffect(() => {
+    latest.current = { handlers, onConnect };
+  });
+  const eventNames = Object.keys(handlers).sort().join(",");
+
+  useEffect(() => {
+    if (!socket) return;
+    const listeners = (eventNames ? (eventNames.split(",") as UserEventName[]) : []).map((name) => {
+      const listener = (payload: unknown) => (latest.current.handlers[name] as ((p: unknown) => void) | undefined)?.(payload);
+      socket.on(name as string, listener);
+      return [name, listener] as const;
+    });
+    const connect = () => latest.current.onConnect();
+    socket.on("connect", connect);
+
+    return () => {
+      for (const [name, listener] of listeners) socket.off(name as string, listener);
+      socket.off("connect", connect);
+    };
+  }, [socket, eventNames]);
 }

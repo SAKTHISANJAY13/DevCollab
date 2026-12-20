@@ -1,10 +1,12 @@
 import { ActivityModel, TaskModel } from "@/lib/db/models";
+import { STATUS_LABELS } from "@/lib/format";
 import { HttpError } from "@/lib/server/http";
 import { publish } from "@/lib/server/realtime/broker";
 import { toComment, toDateString, toTask, USER_FIELDS } from "@/lib/server/serializers";
 import type { CreateTaskInput, UpdateTaskInput } from "@/lib/validation";
 import type { TaskPosition, TaskStatus } from "@/types";
 import { logActivity } from "./activity.service";
+import { notifyComment, notifyNewTask, notifyTaskChange, removeNotifications } from "./notification.service";
 import { recalculateProgress } from "./project.service";
 
 type Actor = { _id: unknown; name: string; avatarUrl?: string | null };
@@ -80,13 +82,14 @@ export async function createTask(project: ProjectRef, actor: Actor, input: Creat
   await publish(task.workspaceId, "task.upserted", { task });
   await logActivity({ workspaceId: project.workspaceId, projectId: project._id, projectName: project.name, taskId: doc._id, actor, action: "created task", target: task.title });
   await recalculateProgress(project._id);
+  await notifyNewTask(doc, actor);
   return task;
 }
 
-const STATUS_LABELS: Record<TaskStatus, string> = { todo: "To Do", "in-progress": "In Progress", "in-review": "In Review", done: "Done" };
-
 export async function updateTask(taskId: string, actor: Actor, input: UpdateTaskInput) {
-  const before = await getTask(taskId);
+  const stored = await TaskModel.findById(String(taskId)).populate("assigneeId", USER_FIELDS).lean();
+  if (!stored) throw new HttpError(404, "Task not found");
+  const before = toTask(stored);
   const set: Record<string, unknown> = {};
   const unset: Record<string, 1> = {};
   const changed: string[] = [];
@@ -142,6 +145,10 @@ export async function updateTask(taskId: string, actor: Actor, input: UpdateTask
     });
   }
   if (statusChanged) await recalculateProgress(task.projectId);
+  const assignedTo = changed.includes("assignee") ? input.assigneeId || undefined : undefined;
+  if (assignedTo || statusChanged) {
+    await notifyTaskChange(stored, actor, { title: task.title, assigneeId: assignedTo, status: statusChanged ? status : undefined });
+  }
   return task;
 }
 
@@ -150,6 +157,7 @@ export async function deleteTask(task: { _id: unknown; workspaceId: unknown; pro
   const projectId = String(task.projectId);
   await TaskModel.deleteOne({ _id: taskId });
   await ActivityModel.deleteMany({ taskId });
+  await removeNotifications({ taskId });
   await publish(String(task.workspaceId), "task.deleted", { taskId, projectId });
   await logActivity({ workspaceId: task.workspaceId, projectId, actor, action: "deleted task", target: task.title });
   await recalculateProgress(projectId);
@@ -170,5 +178,6 @@ export async function addComment(taskId: string, actor: Actor, content: string) 
   await publish(task.workspaceId, "comment.added", { taskId, comment });
   await publish(task.workspaceId, "task.upserted", { task });
   await logActivity({ workspaceId: task.workspaceId, projectId: task.projectId, taskId, actor, action: "commented on", target: task.title });
+  await notifyComment(updated, actor, comment.id);
   return comment;
 }

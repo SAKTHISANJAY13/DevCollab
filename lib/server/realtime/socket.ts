@@ -3,7 +3,7 @@ import { Server as SocketIOServer } from "socket.io";
 import { verifyToken } from "@clerk/nextjs/server";
 import { connectDb } from "@/lib/db/mongoose";
 import { UserModel, WorkspaceModel } from "@/lib/db/models";
-import { SOCKET_PATH, type RealtimeEventName } from "@/events/realtime";
+import { SOCKET_PATH, type RealtimeEventName, type UserEventName } from "@/events/realtime";
 
 declare global {
   var __devcollabIO: SocketIOServer | undefined;
@@ -79,6 +79,11 @@ export function initSocketServer(httpServer: HttpServer): SocketIOServer {
 /** Delivers to sockets connected to this process. */
 export function emitLocal(workspaceId: string, event: RealtimeEventName, payload: object) {
   getIO()?.to(workspaceRoom(workspaceId)).emit(event, { ...payload, workspaceId });
+}
+
+/** Delivers to one user's own sockets on this process. */
+export function emitUserLocal(userId: string, event: UserEventName, payload: object) {
+  getIO()?.to(userRoom(userId)).emit(event, payload);
 }
 
 /** Stops delivery to a user who has left a workspace. */
