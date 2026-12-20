@@ -28,15 +28,33 @@ export function modelsFor(provider: UserKeyProvider): string[] {
   }
 }
 
-/** A message safe to show the user. Provider response bodies are only logged. */
+/** Error identifiers that mean the status code alone is misleading. */
+const BAD_KEY = "API_KEY_INVALID"; // Gemini sends this with a 400
+const RETIRED_MODEL = "model_decommissioned"; // Groq sends this with a 400
+
+/** A message safe to show the user. Provider response bodies are never shown or logged. */
 export class ProviderError extends HttpError {
-  constructor(provider: UserKeyProvider, status: number | undefined) {
+  readonly modelUnavailable: boolean;
+
+  constructor(provider: UserKeyProvider, status: number | undefined, code?: string) {
     const name = PROVIDER_LABELS[provider];
-    if (status === 401 || status === 403) super(400, `${name} rejected the API key. Check it in Settings.`);
+    const modelUnavailable = status === 404 || code === RETIRED_MODEL;
+    if (status === 401 || status === 403 || code === BAD_KEY) super(400, `${name} rejected the API key. Check it in Settings.`);
+    else if (status === 413) super(413, `This conversation is too long for ${name}. Clear it and try a shorter message.`);
     else if (status === 429) super(429, `${name} rate limit or quota reached. Try again later.`);
-    else if (status === 404) super(502, `The configured ${name} model is not available.`);
+    else if (status === 504) super(504, `${name} took too long to respond. Please try again.`);
+    else if (modelUnavailable) super(502, `The configured ${name} model is not available.`);
     else super(502, `${name} is not responding right now. Please try again.`);
+    this.modelUnavailable = modelUnavailable;
   }
+}
+
+/** Reads only the short machine-readable identifier: error messages can quote parts of the API key. */
+async function errorCode(res: Response): Promise<string | undefined> {
+  const body = (await res.json().catch(() => null)) as unknown;
+  const error = ((Array.isArray(body) ? body[0] : body) as { error?: { code?: unknown; details?: Array<{ reason?: unknown }> } } | null)?.error;
+  const code = error?.details?.find((d) => d.reason === BAD_KEY)?.reason ?? error?.code;
+  return typeof code === "string" && /^[A-Za-z_]{1,60}$/.test(code) ? code : undefined;
 }
 
 /** Yields the `data:` payloads of a server-sent event stream. */
@@ -71,10 +89,9 @@ async function post(provider: UserKeyProvider, url: string, headers: Record<stri
     signal,
   });
   if (!res.ok || !res.body) {
-    // Status only: provider error bodies can quote parts of the API key.
-    console.warn(`[ai] ${provider} returned ${res.status}`);
-    await res.body?.cancel().catch(() => undefined);
-    throw new ProviderError(provider, res.status);
+    const code = await errorCode(res);
+    console.warn(`[ai] ${provider} returned ${res.status}${code ? ` (${code})` : ""}`);
+    throw new ProviderError(provider, res.status, code);
   }
   return res.body;
 }
@@ -98,13 +115,13 @@ async function* openAiCompatible(provider: "openai" | "groq", { apiKey, system, 
         signal,
       );
     } catch (err) {
-      // 502 is how an unavailable model is reported; try the next one.
-      if (!(err instanceof ProviderError && err.message.includes("model") && i + 1 < models.length)) throw err;
+      if (!(err instanceof ProviderError && err.modelUnavailable && i + 1 < models.length)) throw err;
     }
   }
 
   for await (const data of sseData(body)) {
-    const event = parseJson(data) as { choices?: Array<{ delta?: { content?: string } }> } | null;
+    const event = parseJson(data) as { error?: unknown; choices?: Array<{ delta?: { content?: string } }> } | null;
+    if (event?.error) throw new ProviderError(provider, undefined);
     const text = event?.choices?.[0]?.delta?.content;
     if (text) yield text;
   }
@@ -124,7 +141,8 @@ async function* gemini({ apiKey, system, messages, signal }: Request) {
     signal,
   );
   for await (const data of sseData(body)) {
-    const event = parseJson(data) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> } | null;
+    const event = parseJson(data) as { error?: unknown; candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> } | null;
+    if (event?.error) throw new ProviderError("gemini", undefined);
     const text = event?.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("");
     if (text) yield text;
   }
@@ -166,7 +184,22 @@ async function* anthropic({ apiKey, system, messages, signal }: Request) {
   }
 }
 
-export function streamChat(provider: UserKeyProvider, request: Request): AsyncGenerator<string> {
+/** Streams a reply. Every failure, including timeouts and network errors, surfaces as an `HttpError`. */
+export async function* streamChat(provider: UserKeyProvider, request: Request): AsyncGenerator<string> {
+  try {
+    yield* streamFrom(provider, request);
+  } catch (err) {
+    if ((request.signal.reason as Error | undefined)?.name === "TimeoutError" || (err as Error)?.name === "TimeoutError") {
+      console.warn(`[ai] ${provider} timed out`);
+      throw new ProviderError(provider, 504);
+    }
+    if (err instanceof HttpError) throw err;
+    console.warn(`[ai] ${provider} request failed:`, err instanceof Error ? err.name : "unknown error");
+    throw new ProviderError(provider, undefined);
+  }
+}
+
+function streamFrom(provider: UserKeyProvider, request: Request): AsyncGenerator<string> {
   switch (provider) {
     case "anthropic":
       return anthropic(request);

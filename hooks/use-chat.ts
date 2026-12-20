@@ -17,13 +17,13 @@ export function useChat() {
 
   useEffect(() => () => controller.current?.abort(), []);
 
-  const send = useCallback(
-    async (text: string, projectId?: string) => {
+  const run = useCallback(
+    async (previous: ChatEntry[], text: string, projectId?: string) => {
       const content = text.trim();
       if (!content || controller.current) return;
 
-      const history = [...messages.filter((m) => !m.error && m.content), { role: "user" as const, content }];
-      setMessages([...messages, { role: "user", content }, { role: "assistant", content: "" }]);
+      const history = [...previous.filter((m) => !m.error && m.content), { role: "user" as const, content }];
+      setMessages([...previous, { role: "user", content }, { role: "assistant", content: "" }]);
       setBusy(true);
       const abort = new AbortController();
       controller.current = abort;
@@ -83,7 +83,18 @@ export function useChat() {
         }
       }
     },
-    [messages],
+    [],
+  );
+
+  const send = useCallback((text: string, projectId?: string) => run(messages, text, projectId), [run, messages]);
+
+  /** Asks the last question again, replacing the failed exchange. */
+  const retry = useCallback(
+    (projectId?: string) => {
+      const question = messages.at(-2);
+      if (messages.at(-1)?.error && question?.role === "user") return run(messages.slice(0, -2), question.content, projectId);
+    },
+    [run, messages],
   );
 
   const clear = useCallback(() => {
@@ -93,5 +104,5 @@ export function useChat() {
     setMessages([]);
   }, []);
 
-  return { messages, busy, lastSource, send, clear };
+  return { messages, busy, lastSource, send, retry, clear };
 }

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bot, Loader2, Send, Trash2, X } from "lucide-react";
+import { Bot, Loader2, RotateCcw, Send, Trash2, X } from "lucide-react";
 
 import { Markdown } from "@/components/chatbot/markdown";
 import { Button } from "@/components/ui/button";
@@ -25,12 +25,14 @@ const SUGGESTIONS = {
 export function AssistantPanel({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const pathname = usePathname() ?? "";
   const projectId = /^\/dashboard\/projects\/([0-9a-f]{24})/i.exec(pathname)?.[1];
-  const { messages, busy, lastSource, send, clear } = useChat();
+  const { messages, busy, lastSource, send, retry, clear } = useChat();
   const status = useApi<AiStatus>(open ? "/api/ai/keys" : null);
   const project = useApi<{ project: Project }>(open && projectId ? `/api/projects/${projectId}` : null);
   const [input, setInput] = useState("");
   const [useProject, setUseProject] = useState(true);
   const end = useRef<HTMLDivElement>(null);
+  /** False once the reader scrolls up, so a streaming reply doesn't pull them back down. */
+  const follow = useRef(true);
 
   const { reload } = status;
   useEffect(() => {
@@ -38,7 +40,7 @@ export function AssistantPanel({ open, onOpenChange }: { open: boolean; onOpenCh
   }, [open, reload]);
 
   useEffect(() => {
-    end.current?.scrollIntoView({ block: "end" });
+    if (follow.current) end.current?.scrollIntoView({ block: "end" });
   }, [messages, open]);
 
   if (!open) return null;
@@ -49,6 +51,7 @@ export function AssistantPanel({ open, onOpenChange }: { open: boolean; onOpenCh
   const submit = (text: string) => {
     if (busy) return;
     setInput("");
+    follow.current = true;
     void send(text, context);
   };
 
@@ -70,7 +73,13 @@ export function AssistantPanel({ open, onOpenChange }: { open: boolean; onOpenCh
         </Button>
       </header>
 
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+      <div
+        className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4"
+        onScroll={(e) => {
+          const box = e.currentTarget;
+          follow.current = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+        }}
+      >
         {status.data && !status.data.source ? (
           <p className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-sm">
             Add a provider API key in{" "}
@@ -103,6 +112,19 @@ export function AssistantPanel({ open, onOpenChange }: { open: boolean; onOpenCh
             )}
           </div>
         ))}
+        {!busy && messages.at(-1)?.error ? (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              follow.current = true;
+              void retry(context);
+            }}
+          >
+            <RotateCcw className="h-4 w-4" aria-hidden />
+            Retry
+          </Button>
+        ) : null}
         <div ref={end} />
       </div>
 

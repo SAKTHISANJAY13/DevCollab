@@ -74,6 +74,62 @@ describe("AI chat", () => {
     expect(await res.text()).not.toContain("sk-abc123");
   });
 
+  it("explains how to proceed when no key is configured", async () => {
+    signIn(owner);
+    delete process.env.GROQ_API_KEY;
+    const provider = stubProvider(() => sse("no"));
+    const res = await ask();
+    process.env.GROQ_API_KEY = "test-platform-key";
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe("Add an AI provider API key in Settings to use the assistant.");
+    expect(provider).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a timeout", () => new DOMException("timed out", "TimeoutError"), 504, "took too long"],
+    ["a network failure", () => new TypeError("fetch failed"), 502, "not responding"],
+  ])("reports %s clearly", async (_label, error, status, message) => {
+    signIn(owner);
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(error())));
+    const res = await ask();
+    expect(res.status).toBe(status);
+    expect((await res.json()).error).toContain(message);
+  });
+
+  const fail = (status: number, error: object) => () => new Response(JSON.stringify({ error }), { status });
+
+  it("falls back when the Groq model has been retired", async () => {
+    signIn(owner);
+    const responses = [fail(400, { code: "model_decommissioned" }), () => sse("from fallback")];
+    const provider = stubProvider(() => responses.shift()!());
+    expect(await (await ask()).text()).toContain("from fallback");
+    expect(provider).toHaveBeenCalledTimes(2);
+  });
+
+  it("says when the conversation is too large for the provider", async () => {
+    signIn(owner);
+    stubProvider(fail(413, { code: "rate_limit_exceeded" }));
+    expect((await (await ask()).json()).error).toContain("too long");
+  });
+
+  it("recognises an invalid Gemini key, which Google reports as 400", async () => {
+    signIn(owner);
+    await call(keys.POST, request({ provider: "gemini", apiKey: "invalid-gemini-key" }));
+    stubProvider(fail(400, { status: "INVALID_ARGUMENT", details: [{ reason: "API_KEY_INVALID" }] }));
+    const res = await ask();
+    await UserKeyModel.deleteMany({});
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain("rejected the API key");
+  });
+
+  it("does not present a stream that failed part-way as a finished reply", async () => {
+    signIn(owner);
+    stubProvider(() => new Response('data: {"choices":[{"delta":{"content":"Half"}}]}\n\ndata: {"error":{"message":"overloaded"}}\n\n'));
+    const body = await (await ask()).text();
+    expect(body).toContain("interrupted");
+    expect(body).not.toContain('"done":true');
+  });
+
   it("rate limits bursts", async () => {
     signIn(owner);
     stubProvider(() => sse("ok"));
